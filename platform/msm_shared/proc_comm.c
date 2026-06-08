@@ -31,6 +31,7 @@
 #include <debug.h>
 #include <reg.h>
 #include <dev/gpio.h>
+#include <target.h>
 
 #include <platform/iomap.h>
 #define ACPU_CLK           0	/* Applications processor clock */
@@ -345,5 +346,5 @@ int vreg_disable(unsigned id)
 
 void set_tamper_flag(int tamper)
 {
-	return msm_proc_comm(PCOM_KERNEL_SEC_BOOT, &tamper, 0);
+	msm_proc_comm(PCOM_KERNEL_SEC_BOOT, &tamper, 0);
 }
