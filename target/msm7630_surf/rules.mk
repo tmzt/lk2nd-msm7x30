@@ -18,9 +18,14 @@ LCDC_FB_ADDR         := 0x08008000
 
 KEYS_USE_GPIO_KEYPAD := 1
 
+# Display bring-up (MDP4 + MDDI/LCDC) is being revived separately. Gate the
+# display feature flags on ENABLE_DISPLAY so display-off builds don't compile the
+# (currently incomplete) LCDC paths in platform.c / panel*.c.
+ifneq ($(ENABLE_DISPLAY),0)
 DEFINES += DISPLAY_SPLASH_SCREEN=1
 DEFINES += DISPLAY_TYPE_MDDI=0
 DEFINES += DISPLAY_TYPE_LCDC=1
+endif
 DEFINES += MMC_BOOT_ADM=0
 DEFINES += TARGET_USES_RSPIN_LOCK=0
 DEFINES += USE_PCOM_SECBOOT=1
@@ -32,6 +37,7 @@ MODULES += \
 
 DEFINES += \
 	SDRAM_SIZE=$(MEMSIZE) \
+	MEMSIZE=$(MEMSIZE) \
 	MEMBASE=$(MEMBASE) \
 	BASE_ADDR=$(BASE_ADDR) \
 	TAGS_ADDR=$(TAGS_ADDR) \
