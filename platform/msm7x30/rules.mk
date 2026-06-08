@@ -38,3 +38,17 @@ endif
 
 include platform/msm_shared/rules.mk
 
+# The modern shared app/aboot, kernel/main and smem reference board/scm helpers
+# (board_hardware_id, board_soc_version, get_canary, scm_elexec_call,
+# is_secure_boot_enable). These live in platform/msm_shared/{board,scm}.c which
+# msm_shared/rules.mk only compiles for newer targets; pull them in here.
+OBJS += \
+	platform/msm_shared/board.o \
+	platform/msm_shared/scm.o
+
+# msm7x30 uses the ARM VIC, not the QGIC. platform/msm_shared/rules.mk adds
+# qgic_common.o to the base OBJS unconditionally (it references MSM_GIC_DIST_BASE,
+# which is undefined on msm7x30); drop it and rely on the platform's VIC
+# implementation in platform/msm7x30/interrupts.c.
+OBJS := $(filter-out %/qgic_common.o, $(OBJS))
+
