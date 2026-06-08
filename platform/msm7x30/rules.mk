@@ -44,7 +44,8 @@ include platform/msm_shared/rules.mk
 # msm_shared/rules.mk only compiles for newer targets; pull them in here.
 OBJS += \
 	platform/msm_shared/board.o \
-	platform/msm_shared/scm.o
+	platform/msm_shared/scm.o \
+	platform/msm_shared/regulator.o
 
 # msm7x30 uses the ARM VIC, not the QGIC. platform/msm_shared/rules.mk adds
 # qgic_common.o to the base OBJS unconditionally (it references MSM_GIC_DIST_BASE,
