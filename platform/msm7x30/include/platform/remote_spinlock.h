@@ -57,4 +57,6 @@ typedef union {
 
 typedef raw_remote_spinlock_t *remote_spinlock_t;
 
-remote_spinlock_t rlock;
+/* Defined in platform/msm7x30/remote_spinlock.c. Declaring (not defining) it
+ * here avoids multiple-definition errors now that GCC defaults to -fno-common. */
+extern remote_spinlock_t rlock;

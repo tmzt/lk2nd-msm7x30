@@ -31,8 +31,11 @@
 #include <debug.h>
 #include <smem.h>
 #include <reg.h>
+#include <arch/defines.h>
 
 static struct smem *smem = (void *)(MSM_SHARED_BASE);
+
+remote_spinlock_t rlock;
 
 void *smem_rlock_get_entry(unsigned id, unsigned *size)
 {
