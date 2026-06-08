@@ -45,7 +45,11 @@
 #include <platform/remote_spinlock.h>
 #endif
 #include <platform.h>
+#include <target.h>
 #include <crypto_hash.h>
+
+/* defined in platform/msm_shared/smem_ptable.c */
+extern void smem_add_modem_partitions(struct ptable *flash_ptable);
 
 #define MSM8255_ID                 74
 #define MSM8655_ID                 75

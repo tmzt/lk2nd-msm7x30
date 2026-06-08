@@ -40,6 +40,8 @@
 #include <mddi_hw.h>
 #include "gpio_hw.h"
 #include <dev/lcdc.h>
+#include <platform.h>
+#include <platform/clock.h>
 
 void platform_init_interrupts(void);
 void platform_init_timer(void);
@@ -67,7 +69,13 @@ uint8_t sdc_crci_map[5] = { 0, 6, 7, 12, 13 };
 
 void uart2_mux_init(void)
 {
-	platform_gpios_enable(uart2_gpio_table, ARRAY_SIZE(uart2_gpio_table));
+	unsigned i;
+
+	/* uart2_gpio_table holds raw GPIO_CFG() bitmaps, so configure each
+	 * directly via the TLMM proc_comm call rather than platform_gpios_enable()
+	 * (which expects a struct msm_gpio table). */
+	for (i = 0; i < ARRAY_SIZE(uart2_gpio_table); i++)
+		gpio_tlmm_config(uart2_gpio_table[i], GPIO_ENABLE);
 }
 
 void platform_early_init(void)

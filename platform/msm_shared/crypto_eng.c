@@ -30,6 +30,7 @@
 #include <endian.h>
 #include <debug.h>
 #include <reg.h>
+#include <arch/defines.h>
 #include <platform/clock.h>
 #include <platform/iomap.h>
 #include "crypto_eng.h"

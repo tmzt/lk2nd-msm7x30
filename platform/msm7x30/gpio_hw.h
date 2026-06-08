@@ -177,4 +177,9 @@ struct msm_gpio {
 #define GPIO_PULL(gpio_cfg)   (((gpio_cfg) >> 15) & 0x3)
 #define GPIO_DRVSTR(gpio_cfg) (((gpio_cfg) >> 17) & 0xf)
 
+/* defined in platform/msm_shared/proc_comm.c (TLMM mux via PCOM RPC) */
+int gpio_tlmm_config(unsigned config, unsigned disable);
+/* defined in platform/msm7x30/gpio.c */
+int platform_gpios_enable(const struct msm_gpio *table, int size);
+
 #endif

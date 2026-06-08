@@ -32,6 +32,8 @@
 #include <reg.h>
 #include <debug.h>
 #include <mmc.h>
+#include <platform/timer.h>
+#include <platform/clock.h>
 
 #define ACPU_806MHZ             42
 #define ACPU_1024MHZ            53
