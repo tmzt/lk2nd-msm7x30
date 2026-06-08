@@ -38,4 +38,6 @@
 #define LINUX_MACHTYPE_8x55_SVLTE_FFA     2863
 #define LINUX_MACHTYPE_8x55_SVLTE_SURF    2864
 
+#define LINUX_MACHTYPE_SPEEDY             2806	/* HTC Speedy (EVO Shift 4G) */
+
 #endif
