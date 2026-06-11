@@ -42,6 +42,8 @@
 #include <dev/lcdc.h>
 #include <platform.h>
 #include <platform/clock.h>
+#include <arch/arm/mmu.h>
+#include <mmu.h>
 
 void platform_init_interrupts(void);
 void platform_init_timer(void);
@@ -96,6 +98,79 @@ void platform_init(void)
 	dprintf(INFO, "platform_init()\n");
 	acpu_clock_init();
 	adm_enable_clock();
+}
+
+#define SECTION_MB	(1024 * 1024)
+
+/*
+ * MMU map for msm7x30. Keep the generic 4 GB strongly-ordered identity map
+ * (arch/arm/mmu.c, platform_use_identity_mmu_mappings() returns 1) so every
+ * address is translated and no stray early access translation-faults, then
+ * override the regions we care about in platform_init_mmu_mappings():
+ *   - low DRAM (lk code/heap, kernel load, scratch) as Normal cached/executable
+ *     -- instruction fetch and the LDREX/STREX used by lk's locks need Normal,
+ *   - the proc_comm/SMEM shared-RAM section uncached (strongly-ordered),
+ *   - the peripheral MMIO window as non-shared device.
+ */
+#define LK_MEMORY	(MMU_MEMORY_TYPE_NORMAL_WRITE_THROUGH | \
+			 MMU_MEMORY_AP_READ_WRITE)
+#define IOMAP_MEMORY	(MMU_MEMORY_TYPE_DEVICE_NON_SHARED | \
+			 MMU_MEMORY_AP_READ_WRITE | MMU_MEMORY_XN)
+#define SMEM_MEMORY	(MMU_MEMORY_TYPE_STRONGLY_ORDERED | \
+			 MMU_MEMORY_AP_READ_WRITE | MMU_MEMORY_XN)
+
+#define MSM7X30_DRAM_BASE	0x00000000
+/*
+ * Physical DDR is contiguous well past the usable banks the DT declares
+ * (0x04000000-0x10000000 + 0x20000000-0x2BA00000); the ramoops console buffer
+ * lives at 0x2FC00000 (reserved, above the usable banks). Extend DRAM to cover
+ * it so the section map reaches it directly instead of relying on the full
+ * identity map.
+ */
+#define MSM7X30_DRAM_END	0x30000000	/* 768 MB: lk/kernel/scratch + ramoops @0x2FC00000 */
+#define MSM7X30_IOMAP_BASE	0xA0000000
+#define MSM7X30_IOMAP_END	0xC1000000	/* SDC..clk..TLMM..SSBI..VIC/CSR/GCC */
+
+static mmu_section_t mmu_section_table[] = {
+/*	Physical,            Virtual,             Size (MB),                                          Flags */
+	{MSM7X30_DRAM_BASE,  MSM7X30_DRAM_BASE,  (MSM7X30_DRAM_END - MSM7X30_DRAM_BASE) / SECTION_MB,   LK_MEMORY},
+	{MSM_SHARED_BASE,    MSM_SHARED_BASE,    1,                                                     SMEM_MEMORY},
+	{MSM7X30_IOMAP_BASE, MSM7X30_IOMAP_BASE, (MSM7X30_IOMAP_END - MSM7X30_IOMAP_BASE) / SECTION_MB, IOMAP_MEMORY},
+};
+
+int platform_use_identity_mmu_mappings(void)
+{
+	/* Map everything (strongly-ordered) so nothing translation-faults; the
+	 * table in platform_init_mmu_mappings() then overrides DRAM/SMEM/IOMAP. */
+	return 1;
+}
+
+addr_t platform_get_virt_to_phys_mapping(addr_t virt_addr)
+{
+	return virt_addr;	/* 1:1 mapping */
+}
+
+addr_t platform_get_phys_to_virt_mapping(addr_t phys_addr)
+{
+	return phys_addr;	/* 1:1 mapping */
+}
+
+void platform_init_mmu_mappings(void)
+{
+	uint32_t i;
+	uint32_t sections;
+	uint32_t table_size = ARRAY_SIZE(mmu_section_table);
+
+	for (i = 0; i < table_size; i++) {
+		sections = mmu_section_table[i].num_of_sections;
+		while (sections--) {
+			arm_mmu_map_section(mmu_section_table[i].paddress +
+					    sections * SECTION_MB,
+					    mmu_section_table[i].vaddress +
+					    sections * SECTION_MB,
+					    mmu_section_table[i].flags);
+		}
+	}
 }
 
 void mdp4_display_intf_sel(int output, int intf)

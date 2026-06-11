@@ -6,6 +6,9 @@ CPU     := generic
 
 DEFINES += ARM_CPU_CORE_SCORPION
 
+# Select the msm7x30-specific code paths in msm_shared (proc_comm, smem, etc.).
+DEFINES += PLATFORM_MSM7X30=1
+
 MMC_SLOT        := 2
 
 DEFINES += WITH_CPU_EARLY_INIT=1 WITH_CPU_WARM_BOOT=1 \
@@ -40,12 +43,16 @@ include platform/msm_shared/rules.mk
 
 # The modern shared app/aboot, kernel/main and smem reference board/scm helpers
 # (board_hardware_id, board_soc_version, get_canary, scm_elexec_call,
-# is_secure_boot_enable). These live in platform/msm_shared/{board,scm}.c which
-# msm_shared/rules.mk only compiles for newer targets; pull them in here.
+# is_secure_boot_enable). board/regulator come from msm_shared; SCM, however, is
+# secure-world (smc) which msm7x30 has no monitor for -- so build a minimal local
+# no-op stub (scm_stub.c) instead of platform/msm_shared/scm.c.
 OBJS += \
 	platform/msm_shared/board.o \
-	platform/msm_shared/scm.o \
+	platform/msm7x30/scm_stub.o \
 	platform/msm_shared/regulator.o
+
+# Make sure the real (smc-issuing) scm.o never sneaks back into the link.
+OBJS := $(filter-out %/msm_shared/scm.o, $(OBJS))
 
 # msm7x30 uses the ARM VIC, not the QGIC. platform/msm_shared/rules.mk adds
 # qgic_common.o to the base OBJS unconditionally (it references MSM_GIC_DIST_BASE,

@@ -68,7 +68,12 @@
 #define MSM_SDC3_BASE   0xA3000000
 #define MSM_SDC4_BASE   0xA3100000
 
-#define MSM_SHARED_BASE      0x00100000
+/*
+ * msm7x30 shared RAM (SMEM + proc_comm mailbox) is at 0x00400000 -- NOT the
+ * 0x00100000 default used by most msm7k (downstream MSM_SHARED_RAM_PHYS in
+ * msm_iomap-7x30.h; confirmed by upstream qcom-msm7x30.dtsi).
+ */
+#define MSM_SHARED_BASE      0x00400000
 
 #define MSM_CLK_CTL_BASE        0xAB800000
 #define MSM_CLK_CTL_SH2_BASE    0xABA01000
