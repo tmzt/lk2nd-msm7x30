@@ -29,6 +29,7 @@
 #include <arch.h>
 #include <platform.h>
 #include <target.h>
+#include <lk2nd_bisect.h>
 #include <lib/heap.h>
 #include <kernel/thread.h>
 #include <kernel/timer.h>
@@ -48,6 +49,18 @@ extern int __bss_start;
 extern int _end;
 
 static int bootstrap2(void *arg);
+
+#ifdef LK2ND_INIT_REBOOT_TO_FASTBOOT
+/* Free-running bring-up watchdog: once armed, the timer-tick ISR preempts even a
+ * hung spin loop and reboots us to fastboot, so the last LK2ND_MARK left in
+ * ramoops is wherever we hung -- no per-point sentinel needed. */
+static timer_t lk2nd_wd_timer;
+static enum handler_return lk2nd_wd_fire(timer_t *t, time_t now, void *arg)
+{
+	LK2ND_REBOOT();
+	return INT_NO_RESCHEDULE;
+}
+#endif
 
 #if (ENABLE_NANDWRITE)
 void bootstrap_nandwrite(void);
@@ -76,35 +89,51 @@ void kmain(void)
 {
 	thread_t *thr;
 
+	/* Drop LK2ND_MARK breadcrumbs (valid persistent_ram records, so Linux keeps
+	 * them); a spinning reboot in bootstrap2 resets warm so we read the last
+	 * one. (The ARM9 deadman got overwritten by init's own proc_comm calls.) */
+	LK2ND_MARK("k0: kmain entry");
+
 	// get us into some sort of thread context
 	thread_init_early();
+	LK2ND_MARK("k1: thread_init_early done");
 
 	// early arch stuff
 	arch_early_init();
+	LK2ND_MARK("k2: arch_early_init done");
 
 	// do any super early platform initialization
 	platform_early_init();
+	LK2ND_MARK("k3: platform_early_init done");
 
 	// do any super early target initialization
 	target_early_init();
+	LK2ND_MARK("k4: target_early_init done");
 
 	debug_init();
+	LK2ND_MARK("k5: debug_init done");
 	dprintf(INFO, "welcome to lk\n\n");
 	bs_set_timestamp(BS_BL_START);
 
 	// deal with any static constructors
 	dprintf(SPEW, "calling constructors\n");
 	call_constructors();
+	LK2ND_MARK("k6: constructors done");
 
 	// bring up the kernel heap
 	dprintf(SPEW, "initializing heap\n");
 	heap_init();
+	LK2ND_MARK("k7: heap_init done");
 
-	__stack_chk_guard_setup();
+	/* get_canary() issues an `smc` (secure-world call) for hardware RNG, but
+	 * msm7x30 has no TrustZone monitor, so the smc faults into garbage. The
+	 * stack protector is disabled anyway, so just set a fixed guard. */
+	__stack_chk_guard = 0x2d2d2d2d;
 
 	// initialize the threading system
 	dprintf(SPEW, "initializing threads\n");
 	thread_init();
+	LK2ND_MARK("k8: thread_init done");
 
 	// initialize the dpc system
 	dprintf(SPEW, "initializing dpc\n");
@@ -139,6 +168,13 @@ int main(void);
 
 static int bootstrap2(void *arg)
 {
+	LK2ND_MARK("b0: bootstrap2 top");
+#ifdef LK2ND_INIT_REBOOT_TO_FASTBOOT
+	/* Arm the free-running watchdog: reboot to fastboot 6s from here regardless
+	 * of any hang, so we can read the last marker. */
+	timer_initialize(&lk2nd_wd_timer);
+	timer_set_oneshot(&lk2nd_wd_timer, 6000, lk2nd_wd_fire, NULL);
+#endif
 	dprintf(SPEW, "top of bootstrap2()\n");
 
 	arch_init();
@@ -150,14 +186,17 @@ static int bootstrap2(void *arg)
 #if WITH_LIB_FS
 	fs_init();
 #endif
+	LK2ND_MARK("b1: arch_init/bio/fs done");
 
 	// initialize the rest of the platform
 	dprintf(SPEW, "initializing platform\n");
 	platform_init();
+	LK2ND_MARK("b2: platform_init done");
 
 	// initialize the target
 	dprintf(SPEW, "initializing target\n");
 	target_init();
+	LK2ND_MARK("b3: target_init done");
 
 	dprintf(SPEW, "calling apps_init()\n");
 	apps_init();

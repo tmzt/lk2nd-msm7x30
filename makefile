@@ -76,7 +76,11 @@ endif
 
 # setup toolchain prefix
 TOOLCHAIN_PREFIX ?= arm-eabi-
-CFLAGS += -fstack-protector-all
+# lk2nd/msm7x30: the toolchain forces the stack protector on, but lk only sets
+# up __stack_chk_guard late (kmain), so the canary runs through all of early
+# init (incl. arm_mmu_init) against an uninitialized guard and trips on this
+# target. Disable it -- lk has no working early canary infrastructure.
+CFLAGS += -fno-stack-protector
 CFLAGS += -fno-strict-overflow
 CPPFLAGS := -fno-exceptions -fno-rtti -fno-threadsafe-statics
 #CPPFLAGS += -Weffc++

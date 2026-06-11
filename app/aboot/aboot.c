@@ -32,6 +32,7 @@
 
 #include <app.h>
 #include <debug.h>
+#include <lk2nd_bisect.h>
 #include <arch/arm.h>
 #include <string.h>
 #include <stdlib.h>
@@ -5493,6 +5494,8 @@ void aboot_init(const struct app_descriptor *app)
 	int boot_err_type = 0;
 	int boot_slot = INVALID;
 
+	LK2ND_MARK("a0: aboot_init entry");
+
 	/* Initialise wdog to catch early lk crashes */
 #if WDOG_SUPPORT
 	msm_wdog_init();
@@ -5512,6 +5515,7 @@ void aboot_init(const struct app_descriptor *app)
 		page_mask = page_size - 1;
 	}
 	ASSERT((MEMBASE + MEMSIZE) > MEMBASE);
+	LK2ND_MARK("a1: page_size done");
 
 #if !ABOOT_STANDALONE
 	read_device_info(&device);
@@ -5519,6 +5523,7 @@ void aboot_init(const struct app_descriptor *app)
 #else
 	device.is_unlocked = true;
 #endif
+	LK2ND_MARK("a2: read_device_info done");
 
 	/* Detect multi-slot support */
 	if (partition_multislot_is_supported())
@@ -5540,6 +5545,7 @@ void aboot_init(const struct app_descriptor *app)
 #if WITH_LK2ND
 	lk2nd_init();
 #endif
+	LK2ND_MARK("a3: lk2nd_init done");
 
 	/* Display splash screen if enabled */
 #if DISPLAY_SPLASH_SCREEN

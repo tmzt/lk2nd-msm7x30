@@ -24,6 +24,7 @@
 #include <bits.h>
 #include <arch/arm.h>
 #include <kernel/thread.h>
+#include <lk2nd_bisect.h>
 
 void dump_fault_frame(struct arm_fault_frame *frame)
 {
@@ -60,8 +61,41 @@ void dump_fault_frame(struct arm_fault_frame *frame)
 	}
 }
 
+/*
+ * Bring-up: log the fault (regs + a crude stack trace) via dprintf, so it lands
+ * in the lk debug log and gets flushed to ramoops by the reboot below. Read it
+ * from Linux: devmem 0x2FC0000C onward (ASCII).
+ */
+static void lk2nd_stash_fault(const char *type, uint32_t far, uint32_t fsr,
+			      struct arm_fault_frame *frame)
+{
+	uint32_t top, spv;
+
+	dprintf(CRITICAL, "\n[%s] pc=0x%08x spsr=0x%08x lr=0x%08x sp=0x%08x "
+		"far=0x%08x fsr=0x%08x r0=0x%08x r1=0x%08x r2=0x%08x r3=0x%08x\n",
+		type, frame->pc, frame->spsr, frame->ulr, frame->usp, far, fsr,
+		frame->r[0], frame->r[1], frame->r[2], frame->r[3]);
+
+	/* Crude stack trace: frame->usp == abort_stack_top (all modes share it from
+	 * crt0) and lk's SVC stack IS the abort stack, so the call frames are in the
+	 * ~4 KiB just below it. Scan for words that look like lk .text return
+	 * addresses = the call chain. */
+	top = frame->usp & ~3u;
+	spv = (top > 0x00101000u) ? (top - 0x1000u) : 0x00100000u;
+	dprintf(CRITICAL, "trace:");
+	for (; spv < top; spv += 4) {
+		uint32_t w = *(volatile uint32_t *)spv & ~1u;	/* drop Thumb bit */
+		if (w >= 0x00100000u && w < 0x00116000u)
+			dprintf(CRITICAL, " %08x", w);
+	}
+	dprintf(CRITICAL, "\n");
+}
+
 static void exception_die(struct arm_fault_frame *frame, int pc_off, const char *msg)
 {
+	/* Bring-up: stash + buzz + reboot (no UART, so this is how we see it). */
+	lk2nd_stash_fault("UNDEF", 0, 0, frame);
+	LK2ND_BUZZ_AND_REBOOT();
 	inc_critical_section();
 	frame->pc += pc_off;
 	dprintf(CRITICAL, msg);
@@ -85,6 +119,9 @@ void arm_data_abort_handler(struct arm_fault_frame *frame)
 {
 	uint32_t fsr = arm_read_dfsr();
 	uint32_t far = arm_read_dfar();
+
+	lk2nd_stash_fault("DATA-ABORT", far, fsr, frame);
+	LK2ND_BUZZ_AND_REBOOT();
 
 	uint32_t fault_status = (BIT_GET(fsr, 10) ? (1<<4) : 0) |  BITS(fsr, 3, 0);
 

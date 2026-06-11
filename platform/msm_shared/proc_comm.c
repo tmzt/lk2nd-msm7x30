@@ -34,6 +34,7 @@
 #include <target.h>
 
 #include <platform/iomap.h>
+#include <lk2nd_bisect.h>
 #define ACPU_CLK           0	/* Applications processor clock */
 #define ADM_CLK            1	/* Applications data mover clock */
 #define ADSP_CLK           2	/* ADSP clock */
@@ -166,8 +167,16 @@ int msm_proc_comm(unsigned cmd, unsigned *data1, unsigned *data2)
 
 //      dprintf(INFO, "proc_comm(%d,%d,%d)\n",
 //              cmd, data1 ? *data1 : 0, data2 ? *data2 : 0);
-	while (readl(MDM_STATUS) != PCOM_READY) {
-		/* XXX check for A9 reset */
+	/*
+	 * The proc_comm mailbox (MSM_SHARED_BASE) is mapped strongly-ordered /
+	 * uncached, so plain reads/writes go straight to DRAM -- no cache
+	 * maintenance is needed here.
+	 */
+	/* bring-up: time the spins out so a command the modem never answers reboots
+	 * (dumping the full lk log to ramoops) instead of wedging forever. */
+	{ unsigned _to = 0;
+	  while (readl(MDM_STATUS) != PCOM_READY)
+		if (++_to > 0x4000000u) { LK2ND_MARKX("proc_comm STUCK(ready) cmd=0x", cmd); LK2ND_BUZZ_AND_REBOOT(); }
 	}
 
 	if (data1)
@@ -182,8 +191,9 @@ int msm_proc_comm(unsigned cmd, unsigned *data1, unsigned *data2)
 	writel(cmd, APP_COMMAND);
 //      dprintf(INFO, "proc_comm tx\n");
 	notify_other_proc_comm();
-	while (readl(APP_COMMAND) != PCOM_CMD_DONE) {
-		/* XXX check for A9 reset */
+	{ unsigned _to = 0;
+	  while (readl(APP_COMMAND) != PCOM_CMD_DONE)
+		if (++_to > 0x4000000u) { LK2ND_MARKX("pc STUCK done cmd=0x", cmd); LK2ND_BUZZ_AND_REBOOT(); }
 	}
 
 	status = readl(APP_STATUS);
