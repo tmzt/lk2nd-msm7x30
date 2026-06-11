@@ -27,8 +27,10 @@
 #include <arch/arm/mmu.h>
 #include <arch/defines.h>
 #include <platform.h>
+#include <lk2nd_bisect.h>
 
-#if ARM_CPU_CORTEX_A8
+/* VBAR is an ARMv7 feature (not A8-specific), so gate on the ISA. */
+#if ARM_ISA_ARMV7
 static void set_vector_base(addr_t addr)
 {
 	__asm__ volatile("mcr	p15, 0, %0, c12, c0, 0" :: "r" (addr));
@@ -40,18 +42,24 @@ void arch_early_init(void)
 	/* turn off the cache */
 	arch_disable_cache(UCACHE);
 
-	/* set the vector base to our exception vectors so we dont need to double map at 0 */
-#if ARM_CPU_CORTEX_A8
+	/*
+	 * Point VBAR at lk's relocated exception vectors (at MEMBASE) so we don't
+	 * need to double-map at 0. Scorpion is ARMv7, so VBAR is valid -- gate on
+	 * ARM_ISA_ARMV7, not the A8-only ARM_CPU_CORTEX_A8.
+	 */
+#if ARM_ISA_ARMV7
 	set_vector_base(MEMBASE);
 #endif
 
 #if ARM_WITH_MMU
 	arm_mmu_init();
 
+	LK2ND_MARK("a1: arm_mmu_init returned");
 #endif
 
 	/* turn the cache back on */
 	arch_enable_cache(UCACHE);
+	LK2ND_MARK("a2: cache enabled");
 
 #if ARM_WITH_NEON
 	/* enable cp10 and cp11 */

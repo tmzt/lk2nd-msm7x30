@@ -29,6 +29,7 @@
 #include <arch/ops.h>
 #include <arch/arm/mmu.h>
 #include <platform.h>
+#include <lk2nd_bisect.h>
 
 #if ARM_WITH_MMU
 
@@ -72,6 +73,8 @@ void arm_mmu_init(void)
 {
 	int i;
 
+	LK2ND_MARK("mmu1: arm_mmu_init entry");
+
 	/* set some mmu specific control bits:
 	 * access flag disabled, TEX remap disabled, mmu disabled
 	 */
@@ -89,7 +92,11 @@ void arm_mmu_init(void)
 		}
 	}
 
+	LK2ND_MARK("mmu2: identity map built");
+
 	platform_init_mmu_mappings();
+
+	LK2ND_MARK("mmu3: platform mappings built");
 
 	/* ensure short-descriptor format is selected (clear TTBCR.EAE) */
 	arm_write_ttbcr(0);
@@ -100,8 +107,12 @@ void arm_mmu_init(void)
 	/* set up the domain access register */
 	arm_write_dacr(0x00000001);
 
+	LK2ND_MARK("mmu4: TTBR/DACR set, about to enable MMU");
+
 	/* turn on the mmu */
 	arm_write_cr1(arm_read_cr1() | 0x1);
+
+	LK2ND_MARK("mmu5: MMU ENABLED, arm_mmu_init returning");
 }
 
 void arch_disable_mmu(void)

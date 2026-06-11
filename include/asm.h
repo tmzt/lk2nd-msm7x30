@@ -23,8 +23,14 @@
 #ifndef __ASM_H
 #define __ASM_H
 
-//#define FUNCTION(x) .global x; .type x,@function; x:
-#define FUNCTION(x) .global x; x:
+/*
+ * Mark asm symbols as functions (%function -- @ is a comment char on ARM) so
+ * the linker knows their ARM/Thumb state and inserts Thumb<->ARM interworking
+ * veneers. Without this every asm symbol is NOTYPE, and a Thumb caller's `bl`
+ * to an ARM asm function (e.g. memset) never switches state -> the ARM code is
+ * executed as Thumb -> garbage. lk2nd builds Thumb2, so this is mandatory.
+ */
+#define FUNCTION(x) .global x; .type x, %function; x:
 
 #endif
 

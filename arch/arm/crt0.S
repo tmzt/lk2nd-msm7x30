@@ -172,6 +172,13 @@ warm_boot_tag:
 	msr		cpsr_c, r1
 	mov		sp, r2
 
+#if ARM_ISA_ARMV7
+	/* Install our exception vector table (at _start) early -- before kmain --
+	   so a fault during early init is handled, not vectored into garbage. */
+	ldr		r0, =_start
+	mcr		p15, 0, r0, c12, c0, 0
+#endif
+
 	/* copy the initialized data segment out of rom if necessary */
 	ldr		r0, =__data_start_rom
 	ldr		r1, =__data_start

@@ -25,6 +25,19 @@
 #ifndef __ARCH_CPU_H
 #define __ARCH_CPU_H
 
+/*
+ * lk's build uppercases makefile DEFINES (ARM_ISA_ARMv7=1 -> ARM_ISA_ARMV7), so
+ * only the uppercase constant exists in C. Mirror ARM's official lowercase
+ * spelling too, so an #if on either casing works -- a missing one silently
+ * evaluates to 0 and drops code (this had compiled out our early VBAR setup).
+ */
+#if defined(ARM_ISA_ARMV7) && !defined(ARM_ISA_ARMv7)
+#define ARM_ISA_ARMv7 1
+#endif
+#if defined(ARM_ISA_ARMV6) && !defined(ARM_ISA_ARMv6)
+#define ARM_ISA_ARMv6 1
+#endif
+
 /* arm specific stuff */
 #define PAGE_SIZE 4096
 
