@@ -120,6 +120,15 @@ void display_fbcon_message(char *str)
 #endif
 }
 
+/*
+ * Optional persistent (ramoops) console hooks. Overridden by
+ * lk2nd/ramoops/console.c when LK2ND_RAMOOPS_CONSOLE_BASE is configured;
+ * otherwise these are no-ops. lk2nd_console_init() is invoked by the target
+ * once the MMU is up (see target_init).
+ */
+__attribute__((weak)) void lk2nd_console_init(void) { }
+__attribute__((weak)) void lk2nd_console_putc(char c) { (void)c; }
+
 void debug_init(void)
 {
 #if WITH_DEBUG_LOG_BUF
@@ -132,6 +141,7 @@ void _dputc(char c)
 #if WITH_DEBUG_LOG_BUF
 	log_putc(c);
 #endif
+	lk2nd_console_putc(c);
 #if WITH_DEBUG_DCC
 	if (c == '\n') {
 		write_dcc('\r');

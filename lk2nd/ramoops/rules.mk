@@ -4,3 +4,4 @@ MODULES += lib/libfdt
 
 OBJS += \
 	$(LOCAL_DIR)/ramoops.o \
+	$(LOCAL_DIR)/console.o \

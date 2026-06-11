@@ -11,14 +11,7 @@
 
 #include <lk2nd/util/cmdline.h>
 
-#define PERSISTENT_RAM_SIG (0x43474244) /* DBGC */
-
-struct pram_buf {
-	uint32_t sig;
-	uint32_t offt;
-	uint32_t size;
-	uint8_t  data[];
-};
+#include "ramoops.h"
 
 struct ramoops_region {
 	void   *base;
