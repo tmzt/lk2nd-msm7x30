@@ -4,7 +4,10 @@ INCLUDES += -I$(LOCAL_DIR)/include -I$(LK_TOP_DIR)/platform/msm_shared  -I$(LK_T
 
 PLATFORM := msm7x30
 
-MEMBASE := 0x00000000 # EBI
+# lk runs from 0x00100000, NOT 0x0: the low 0x0-0x00100000 is shared with the
+# ARM9/modem (exception vectors + modem data), so relocating lk there corrupts
+# it. (Matches dima's 7x30 MEMBASE.)
+MEMBASE := 0x00100000 # EBI
 MEMSIZE := 0x00100000 # 1MB
 
 BASE_ADDR            := 0x00200000

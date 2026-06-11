@@ -31,6 +31,7 @@
  */
 
 #include <debug.h>
+#include <lk2nd_bisect.h>
 #include <dev/keys.h>
 #include <dev/gpio.h>
 #include <dev/ssbi.h>
@@ -40,6 +41,7 @@
 #include <reg.h>
 #include <mmc.h>
 #include <platform/iomap.h>
+#include <platform/gpio.h>	/* GPIO_CFG() + gpio_tlmm_config() (-> gpio_hw.h) */
 #include <platform/machtype.h>
 #if TARGET_USES_RSPIN_LOCK
 #include <platform/remote_spinlock.h>
@@ -50,6 +52,9 @@
 
 /* defined in platform/msm_shared/smem_ptable.c */
 extern void smem_add_modem_partitions(struct ptable *flash_ptable);
+
+/* persistent (ramoops) console; no-op stub in platform/msm_shared/debug.c */
+void lk2nd_console_init(void);
 
 #define MSM8255_ID                 74
 #define MSM8655_ID                 75
@@ -185,12 +190,39 @@ int target_is_interleaved_mode(void)
 
 void target_mmc_caps(struct mmc_host *host)
 {
-	/* HTC Speedy: 8-bit MoviNAND eMMC on SDC2. The external microSD on
-	 * SDC4 negotiates a narrower width itself. */
+	/* HTC Speedy: internal MoviNAND eMMC on SDC2 is wired 4-bit (per Linux
+	 * qcom-msm7630-htc-speedy.dts: sdcc2 bus-width = 4). 8-bit is sdcc1/WiMAX,
+	 * which is disabled. The external microSD on SDC4 negotiates its own width. */
 	host->caps.ddr_mode = 0;
 	host->caps.hs200_mode = 0;
-	host->caps.bus_width = MMC_BOOT_BUS_WIDTH_8_BIT;
+	host->caps.bus_width = MMC_BOOT_BUS_WIDTH_4_BIT;
 	host->caps.hs_clk_rate = MMC_CLK_50MHZ;
+}
+
+/*
+ * Mux the SDCC2 (eMMC) pads. lk has been riding on whatever HBOOT left the pins
+ * in; that holds for CMD/CLK (CID/CSD work) but not for the DAT lines through a
+ * controller reset -- so the first DAT0 operation (the CMD6 HS_TIMING switch,
+ * which busy-waits on MCI PROG_DONE = DAT0 going high) spins forever. Program
+ * the full 4-bit bus the way Linux does in qcom-msm7630-htc-speedy.dts
+ * (sdc2_pins): GPIO 64=CLK 65=CMD 66=DAT3 67=DAT2 68=DAT1 69=DAT0, func 1, no
+ * pull (board has external pull-ups), 8 mA. Routed via proc_comm (the modem
+ * owns the TLMM), so call this AFTER modem-up.
+ */
+static void htcspeedy_sdc2_gpio_config(void)
+{
+	static const unsigned sdc2_pins[] = {
+		GPIO_CFG(64, 1, GPIO_OUTPUT, GPIO_NO_PULL, GPIO_8MA), /* CLK  */
+		GPIO_CFG(65, 1, GPIO_OUTPUT, GPIO_NO_PULL, GPIO_8MA), /* CMD  */
+		GPIO_CFG(66, 1, GPIO_OUTPUT, GPIO_NO_PULL, GPIO_8MA), /* DAT3 */
+		GPIO_CFG(67, 1, GPIO_OUTPUT, GPIO_NO_PULL, GPIO_8MA), /* DAT2 */
+		GPIO_CFG(68, 1, GPIO_OUTPUT, GPIO_NO_PULL, GPIO_8MA), /* DAT1 */
+		GPIO_CFG(69, 1, GPIO_OUTPUT, GPIO_NO_PULL, GPIO_8MA), /* DAT0 */
+	};
+	unsigned i;
+
+	for (i = 0; i < ARRAY_SIZE(sdc2_pins); i++)
+		gpio_tlmm_config(sdc2_pins[i], GPIO_ENABLE);
 }
 
 void target_init(void)
@@ -205,6 +237,12 @@ void target_init(void)
 	int i;
 
 	dprintf(INFO, "target_init()\n");
+	LK2ND_MARK("ti0: target_init entry");
+
+	/* Bring up the persistent (ramoops) console now that the MMU is up, so
+	 * the boot log survives a warm reboot and can be read from Linux. */
+	lk2nd_console_init();
+	LK2ND_MARK("ti1: console_init done");
 
 #if TARGET_USES_RSPIN_LOCK
 	if(remote_spinlock_init(&rlock))
@@ -222,13 +260,21 @@ void target_init(void)
 	dprintf(SPEW, "Diplay initialized\n");
 	display_image_on_screen();
 #endif
+	LK2ND_MARK("ti2: console/display done");
 
 	if (target_is_emmc_boot()) {
 		/* Must wait for modem-up before we can intialize MMC.
 		 */
 		while (readl(MSM_SHARED_BASE + 0x14) != 1) ;
+		LK2ND_MARK("ti3: modem-up ready");
 
-		/* Trying Slot 2 first */
+		/* Mux the SDCC2 eMMC pads (esp. DAT0-3) before touching the
+		 * controller -- needs the modem up (proc_comm TLMM RPC). */
+		htcspeedy_sdc2_gpio_config();
+		LK2ND_MARK("ti3b: sdc2 pins muxed");
+
+		/* Internal eMMC is on SDCC2 (slot 2, 0xA0500000), 4-bit, PIO --
+		 * matches Linux qcom-msm7630-htc-speedy.dts. */
 		slot = 2;
 		base_addr = mmc_sdc_base[slot - 1];
 		if (mmc_boot_main(slot, base_addr)) {
@@ -240,6 +286,7 @@ void target_init(void)
 				ASSERT(0);
 			}
 		}
+		LK2ND_MARK("ti4: mmc_boot_main returned");
 		return;
 	}
 
