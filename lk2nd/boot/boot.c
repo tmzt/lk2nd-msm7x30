@@ -36,6 +36,16 @@ static void lk2nd_scan_devices(void)
 			continue;
 
 		/*
+		 * Skip the Android "system" partition(s). They hold the full OS
+		 * image (hundreds of MB) and never carry an extlinux config, but
+		 * mounting one and walking its entire directory tree during the
+		 * scan costs ~2.5 s and tens of KB of debug log on the Speedy.
+		 * Prefix match also covers slotted variants (system_a/system_b).
+		 */
+		if (bdev->label && !strncmp(bdev->label, "system", strlen("system")))
+			continue;
+
+		/*
 		 * Skip partitions that are too small to have a boot fs on.
 		 *
 		 * 'boot' partition is explicitly allowed to have a small fs on it
@@ -48,16 +58,19 @@ static void lk2nd_scan_devices(void)
 
 		snprintf(mountpoint, sizeof(mountpoint), "/%s", bdev->name);
 		ret = fs_mount(mountpoint, "ext2", bdev->name);
+		dprintf(INFO, "boot: scan %s [%s]: ext2 mount %s\n", bdev->name,
+			bdev->label ? bdev->label : "-", ret < 0 ? "FAILED" : "OK");
 		if (ret < 0)
 			continue;
 
-		if (DEBUGLEVEL >= SPEW) {
-			dprintf(SPEW, "Scanning %s ...\n", bdev->name);
-			dprintf(SPEW, "%s\n", mountpoint);
-			lk2nd_print_file_tree(mountpoint, " ");
-		}
+		/* bring-up: print the tree at INFO (lk2nd_print_file_tree already uses
+		 * INFO) so we see each mounted partition's contents without global SPEW,
+		 * which floods the log with per-command MMC traffic. */
+		lk2nd_print_file_tree(mountpoint, " ");
 
 		lk2nd_try_extlinux(mountpoint);
+		dprintf(INFO, "boot: %s mounted but no bootable /extlinux/extlinux.conf\n",
+			bdev->name);
 	}
 
 	dprintf(INFO, "boot: Bootable file system not found. Reverting to android boot.\n");

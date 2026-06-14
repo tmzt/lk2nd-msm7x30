@@ -567,6 +567,7 @@ static void lk2nd_boot_label(struct label *label)
 		fs_close_file(fileh);
 	}
 
+	dprintf(INFO, "extlinux: loading kernel %s\n", label->kernel);
 	ret = fs_load_file(label->kernel, scratch, scratch_size);
 	if (ret < 0) {
 		dprintf(INFO, "Failed to load the kernel: %d\n", ret);
@@ -574,6 +575,7 @@ static void lk2nd_boot_label(struct label *label)
 	}
 
 	kernel_size = ((ret >> 4) + 1) << 4;
+	dprintf(INFO, "extlinux: kernel loaded, %u bytes\n", kernel_size);
 
 	if (is_gzip_package(scratch, kernel_size)) {
 		dprintf(INFO, "Decompressing the kernel...\n");
@@ -589,6 +591,8 @@ static void lk2nd_boot_label(struct label *label)
 	}
 
 	choose_addrs(kernel_scratch, ramdisk_size, &addrs);
+	dprintf(INFO, "extlinux: load addrs kernel@%p (max %u) tags@%p ramdisk@%p\n",
+		addrs.kernel, addrs.kernel_max_size, addrs.tags, addrs.ramdisk);
 
 	if (kernel_size > addrs.kernel_max_size) {
 		dprintf(INFO, "Kernel too big: %u > %u\n",
@@ -597,6 +601,7 @@ static void lk2nd_boot_label(struct label *label)
 	}
 	memmove(addrs.kernel, kernel_scratch, kernel_size);
 
+	dprintf(INFO, "extlinux: loading dtb %s\n", label->dtb);
 	ret = fs_load_file(label->dtb, addrs.tags, MAX_TAGS_SIZE);
 	if (ret < 0) {
 		dprintf(INFO, "Failed to load the dtb: %d\n", ret);
@@ -606,6 +611,7 @@ static void lk2nd_boot_label(struct label *label)
 		dprintf(INFO, "DTB is too big\n");
 		return;
 	}
+	dprintf(INFO, "extlinux: dtb loaded, %d bytes\n", ret);
 
 	if (label->dtboverlays) {
 		ret = fdt_open_into(addrs.tags, addrs.tags, MAX_TAGS_SIZE);
@@ -649,6 +655,8 @@ static void lk2nd_boot_label(struct label *label)
 		arch_clean_invalidate_cache_range((addr_t)addrs.ramdisk, ramdisk_size);
 	}
 
+	dprintf(INFO, "extlinux: calling boot_linux kernel@%p machtype=%u cmdline='%s' ramdisk@%p (%u)\n",
+		addrs.kernel, board_machtype(), label->cmdline, addrs.ramdisk, ramdisk_size);
 	boot_linux(addrs.kernel,
 		   addrs.tags,
 		   label->cmdline,
@@ -693,12 +701,12 @@ void lk2nd_try_extlinux(const char *root)
 
 	free(data);
 
-	dprintf(SPEW, "Parsed %s\n", path);
-	dprintf(SPEW, "kernel    = %s\n", label.kernel);
-	dprintf(SPEW, "dtb       = %s\n", label.dtb);
-	dprintf(SPEW, "dtbdir    = %s\n", label.dtbdir);
-	dprintf(SPEW, "initramfs = %s\n", label.initramfs);
-	dprintf(SPEW, "cmdline   = %s\n", label.cmdline);
+	dprintf(INFO, "extlinux: parsed %s\n", path);
+	dprintf(INFO, "extlinux:   kernel    = %s\n", label.kernel);
+	dprintf(INFO, "extlinux:   dtb       = %s\n", label.dtb);
+	dprintf(INFO, "extlinux:   dtbdir    = %s\n", label.dtbdir);
+	dprintf(INFO, "extlinux:   initramfs = %s\n", label.initramfs);
+	dprintf(INFO, "extlinux:   cmdline   = %s\n", label.cmdline);
 
 	lk2nd_boot_label(&label);
 

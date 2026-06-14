@@ -75,6 +75,20 @@
  */
 #define MSM_SHARED_BASE      0x00400000
 
+/*
+ * Base of RAM bank 1, where Linux runs (DT memory@4000000; /proc/iomem:
+ * "System RAM 04000000-0fffffff", "Kernel code 04008000"). The low region
+ * 0x0-0x4000000 is lk/modem/SMEM. lk2nd's extlinux loader (choose_addrs) stages
+ * the kernel/dtb/ramdisk at DDR_START + offsets, so this MUST match the DT's
+ * first usable bank or the kernel lands outside the memory the DTB describes and
+ * dies before its console. Hardcoded (rather than get_ddr_start()) just to keep
+ * the value fixed and obvious -- it equals the bank-1 base the SMEM RAM-partition
+ * table also reports. Bank 1 is 192 MiB (0x04000000-0x10000000); bank 2
+ * (0x20000000-0x2BA00000) is non-contiguous, so the whole boot stages in bank 1
+ * (capped by LK2ND_BOOT_MEM_SIZE in project/lk2nd-htcspeedy.mk).
+ */
+#define DDR_START            0x04000000
+
 #define MSM_CLK_CTL_BASE        0xAB800000
 #define MSM_CLK_CTL_SH2_BASE    0xABA01000
 

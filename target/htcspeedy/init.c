@@ -53,6 +53,30 @@
 /* defined in platform/msm_shared/smem_ptable.c */
 extern void smem_add_modem_partitions(struct ptable *flash_ptable);
 
+/* msm7x30 PMIC rails are modem-owned; reached via proc_comm (no header).
+ * Defined in platform/msm_shared/proc_comm.c -> PCOM_VREG_SWITCH/SET_LEVEL. */
+extern int vreg_enable(unsigned id);
+extern int vreg_set_level(unsigned id, unsigned mv);
+
+#if DEVICE_TREE
+/*
+ * Fill the kernel's /memory node for update_device_tree(). The HTC Speedy dtb
+ * (qcom-msm7630-htc-speedy.dts) already carries the curated two-bank reg
+ * (memory@4000000: 0x04000000+0x0C000000 and 0x20000000+0x0BA00000) that
+ * fastboot-boot proves correct, and the generic SMEM-walking version would
+ * additionally hand Linux modem-reserved DDR partitions. So keep the dtb's reg
+ * verbatim: returning without calling dev_tree_add_mem_info() leaves the
+ * existing reg in place (the first add would otherwise *replace* it), while
+ * update_device_tree() still folds in cmdline + initrd.
+ */
+uint32_t target_dev_tree_mem(void *fdt, uint32_t memory_node_offset)
+{
+	(void)fdt;
+	(void)memory_node_offset;
+	return 0;
+}
+#endif
+
 /* persistent (ramoops) console; no-op stub in platform/msm_shared/debug.c */
 void lk2nd_console_init(void);
 
@@ -267,6 +291,21 @@ void target_init(void)
 		 */
 		while (readl(MSM_SHARED_BASE + 0x14) != 1) ;
 		LK2ND_MARK("ti3: modem-up ready");
+
+#ifdef LK2ND_INIT_REBOOT_TO_FASTBOOT
+		/* Bring up the PMIC rails Linux tags regulator-always-on (dtb:
+		 * gp10 id 35, wlan-1v8 id 15, vmmc-ip id 18) using the same
+		 * PCOM_VREG_SWITCH RPC the mainline pcom-vreg driver makes. gp10 is
+		 * the likely supply for the PM8058 LED string, so without it the
+		 * handoff beacon LED has no rail (HBOOT only powers the vibrator's).
+		 * Just switch them on -- leave the LDO voltage at its default;
+		 * LED brightness is set by the LED register's bits, not the rail.
+		 * Harmless -- these are always-on under Linux anyway. */
+		vreg_enable(35);		/* gp10: general-purpose LDO (LED/SD) */
+		vreg_enable(15);		/* wlan-1v8 */
+		vreg_enable(18);		/* vmmc-ip (modem-owned) */
+		LK2ND_MARK("ti3a: always-on vregs enabled");
+#endif
 
 		/* Mux the SDCC2 eMMC pads (esp. DAT0-3) before touching the
 		 * controller -- needs the modem up (proc_comm TLMM RPC). */

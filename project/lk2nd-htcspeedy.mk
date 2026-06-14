@@ -4,6 +4,22 @@ TARGET := htcspeedy
 # HTC Speedy boots from eMMC.
 EMMC_BOOT := 1
 
+# Stage the whole kernel boot (zImage + dtb + initrd) inside RAM bank 1
+# (0x04000000-0x10000000, 192 MiB; DT memory@4000000, /proc/iomem "System RAM
+# 04000000-0fffffff"). DDR_START (iomap.h) is the base; this caps the window so
+# choose_addrs places the ramdisk near 0x10000000, well above the kernel at
+# 0x04008000, and never spills into the non-RAM hole at 0x10000000-0x20000000
+# (bank 2 at 0x20000000 is non-contiguous). The 50 MiB default slid the ramdisk
+# down onto the kernel with a large initramfs.
+LK2ND_BOOT_MEM_SIZE := 0x0C000000
+
+# This kernel is device-tree-only (DT / CONFIG_ARM_APPENDED_DTB). boot_linux must
+# update_device_tree() the loaded dtb (fold in cmdline + initrd) and hand r2=dtb.
+# Without DEVICE_TREE it falls back to generate_atags(), which writes an ATAG_CORE
+# header over the dtb at the tags pointer (dtb-magic reads 0x00000002) and the DT
+# kernel dies before its console.
+DEFINES += DEVICE_TREE=1
+
 # Display (MDP4 + MDDI) bring-up reuses HBOOT's live panel and is still in
 # progress; build display-off for now.
 ENABLE_DISPLAY := 0
@@ -16,6 +32,9 @@ ENABLE_DISPLAY := 0
 #    pulling the battery (and confirm init ran).
 DEFINES += LK2ND_RAMOOPS_CONSOLE_BASE=0x2FC00000
 DEFINES += LK2ND_RAMOOPS_CONSOLE_SIZE=0x40000
+# Reboot-to-fastboot + bring-up instrumentation. On: lk2nd fires the handoff
+# beacon then reboots to fastboot (instead of jumping), so a non-booting
+# handoff is recoverable and the ramoops log is captured.
 DEFINES += LK2ND_INIT_REBOOT_TO_FASTBOOT=1
 
 include lk2nd/project/lk2nd.mk
