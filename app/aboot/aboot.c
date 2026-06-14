@@ -5686,16 +5686,14 @@ void aboot_init(const struct app_descriptor *app)
 normal_boot:
 #ifdef LK2ND_INIT_REBOOT_TO_FASTBOOT
 	/*
-	 * Bring-up: force the extlinux path. A stale FASTBOOT_MODE restart reason
-	 * (written by our OWN reboot-to-fastboot -- the post-beacon LK2ND_REBOOT or
-	 * the reboot-instead-of-broken-USB-fastboot below) otherwise sets
-	 * boot_into_fastboot here, so lk2nd reboots straight back to HBOOT fastboot
-	 * and never runs lk2nd_boot() -- the "extlinux never probes" loop. The
-	 * keypad also isn't init'd under WITH_LK2ND_DEVICE, so its reads are junk.
-	 * Ignore both and always boot; return-to-fastboot still happens via the
-	 * post-beacon LK2ND_REBOOT after a real handoff.
+	 * Bring-up boot selector: hold Volume-Up -> take the normal fastboot path
+	 * (which under this flag reboots to HBOOT fastboot -- that's fine);
+	 * otherwise the default extlinux path. check_reboot_mode() and the (uninit)
+	 * keypad are unreliable here -- a stale FASTBOOT_MODE restart reason and
+	 * keypad junk would otherwise force fastboot every boot -- so read the key
+	 * via the target_volume_up() hook (PM8058 GPIO 27).
 	 */
-	boot_into_fastboot = false;
+	boot_into_fastboot = target_volume_up();
 	boot_into_recovery = 0;
 #endif
 	if (!boot_into_fastboot)

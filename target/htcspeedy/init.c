@@ -77,6 +77,39 @@ uint32_t target_dev_tree_mem(void *fdt, uint32_t memory_node_offset)
 }
 #endif
 
+/*
+ * Volume keys -- the standard target_volume_up()/down() hooks (override the
+ * __WEAK stubs in target/init.c) that lk2nd_keys_pressed(), the boot menu, and
+ * mdtp all route through. The HTC Speedy's vol rocker is on PM8058 GPIO 27 (up)
+ * / 29 (down). The PM8058 GPIO *level* is not in the GPIO config block
+ * (0x150+n); mainline pm8xxx_gpio_get() reads it from the PMIC IRQ real-time
+ * status. GPIO N -> PMIC IRQ (N-1)+0xC0, so GPIO 27 = IRQ 218 (block 27, bit 2)
+ * and GPIO 29 = IRQ 220 (block 27, bit 4). Pads are active-low (pull-up), so
+ * pressed == the RT-status bit is clear. i2c_ssbi_*_bytes drive SSBI6 + the
+ * 9-bit (0x1Cx) register address via MODE2.
+ */
+#define PM8058_IRQ_BLK_SEL	0x1C0	/* SSBI_REG_ADDR_IRQ_BASE(0x1BB) + 5 */
+#define PM8058_IRQ_RT_STATUS	0x1C3	/* + 8: real-time line levels */
+
+static unsigned char pm8058_irq_rt_status(unsigned char block)
+{
+	unsigned char rt = 0xff;	/* default "released" if the read fails */
+
+	i2c_ssbi_write_bytes(&block, 1, PM8058_IRQ_BLK_SEL);
+	i2c_ssbi_read_bytes(&rt, 1, PM8058_IRQ_RT_STATUS);
+	return rt;
+}
+
+int target_volume_up(void)		/* PM8058 GPIO 27, active-low */
+{
+	return !((pm8058_irq_rt_status(27) >> 2) & 1);
+}
+
+uint32_t target_volume_down(void)	/* PM8058 GPIO 29, active-low */
+{
+	return !((pm8058_irq_rt_status(27) >> 4) & 1);
+}
+
 /* persistent (ramoops) console; no-op stub in platform/msm_shared/debug.c */
 void lk2nd_console_init(void);
 
