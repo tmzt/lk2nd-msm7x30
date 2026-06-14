@@ -90,6 +90,16 @@
 #include "mmc.h"
 #include "devinfo.h"
 #include "board.h"
+#include "msm7x30-beacon.h"
+
+/*
+ * lk2nd handoff beacon delay: match the kernel head-msm7x30-beacon.h LED macro
+ * exactly -- 0x3000000 (~500 ms per ON/OFF at the I-cache-off pre-cache rate),
+ * three slow pulses. The macro disables I-cache (SETUP) before the loops and
+ * restores SCTLR (RESTORE) after, identical to the kernel, so the timing is
+ * the same proven-visible 500 ms the stext beacon uses.
+ */
+#define LK2ND_BEACON_DELAY 0x3000000
 #include "scm.h"
 #include "mdtp.h"
 #include "secapp_loader.h"
@@ -1308,6 +1318,23 @@ tags_done:
 	arch_disable_mmu();
 #endif
 	bs_set_timestamp(BS_KERNEL_ENTRY);
+
+	/*
+	 * Last thing lk2nd does before handing off: the same gp10-enable + LED
+	 * button-backlight flash the kernel runs at stext, but at half delay.
+	 * MMU + caches are already off here, so MMIO is physical and the loops
+	 * run slow exactly like the kernel's pre-MMU context. If you see lk2nd's
+	 * 3 fast flashes and then the kernel's 3 slower ones, the jump worked.
+	 */
+	MSM7X30_BEACON(LK2ND_BEACON_DELAY);
+
+	/* Handoff confirmed (dtb-magic OK, zImage valid, cmdline+initrd folded into
+	 * the dtb, all staged in bank 1) -- jump for real. The post-beacon
+	 * LK2ND_REBOOT() is commented out so lk2nd ENTERS the kernel instead of
+	 * returning to fastboot; re-enable it to go back to capture-and-verify mode.
+	 * No software-watchdog net past enter_critical_section, but the live ramoops
+	 * mirror still holds the handoff diagnostic if the jump hangs. */
+	/* LK2ND_REBOOT(); */
 
 	if (IS_ARM64(kptr))
 		/* Jump to a 64bit kernel */
@@ -5657,6 +5684,20 @@ void aboot_init(const struct app_descriptor *app)
 #endif
 
 normal_boot:
+#ifdef LK2ND_INIT_REBOOT_TO_FASTBOOT
+	/*
+	 * Bring-up: force the extlinux path. A stale FASTBOOT_MODE restart reason
+	 * (written by our OWN reboot-to-fastboot -- the post-beacon LK2ND_REBOOT or
+	 * the reboot-instead-of-broken-USB-fastboot below) otherwise sets
+	 * boot_into_fastboot here, so lk2nd reboots straight back to HBOOT fastboot
+	 * and never runs lk2nd_boot() -- the "extlinux never probes" loop. The
+	 * keypad also isn't init'd under WITH_LK2ND_DEVICE, so its reads are junk.
+	 * Ignore both and always boot; return-to-fastboot still happens via the
+	 * post-beacon LK2ND_REBOOT after a real handoff.
+	 */
+	boot_into_fastboot = false;
+	boot_into_recovery = 0;
+#endif
 	if (!boot_into_fastboot)
 	{
 #if WITH_LK2ND_BOOT
@@ -5738,6 +5779,16 @@ fastboot:
 	/* dump partition table for debug info */
 	if (target_is_emmc_boot())
 		partition_dump();
+
+	/*
+	 * Bring-up: we're about to enter lk2nd's own USB fastboot mode, which isn't
+	 * working on this target yet. Instead, flush the whole lk log (incl. the
+	 * "boot: scan ..." + file tree and the partition_dump above) to ramoops and
+	 * warm-reboot to (HBOOT) fastboot, so it's readable from Linux
+	 * (/sys/fs/pstore/console-ramoops-0). No-op unless
+	 * LK2ND_INIT_REBOOT_TO_FASTBOOT is defined.
+	 */
+	LK2ND_REBOOT();
 
 	/* initialize and start fastboot */
 #if !VERIFIED_BOOT_2

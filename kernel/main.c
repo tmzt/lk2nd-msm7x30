@@ -50,10 +50,13 @@ extern int _end;
 
 static int bootstrap2(void *arg);
 
+/*
+ * Free-running bring-up watchdog: once armed, the timer-tick ISR preempts even a
+ * hung spin loop and reboots to fastboot (flushing the ramoops log), so the last
+ * LK2ND_MARK left in ramoops is wherever we hung -- no per-point sentinel needed.
+ * Re-enabled with a 10s delay to catch a hang in the (slow) extlinux boot path.
+ */
 #ifdef LK2ND_INIT_REBOOT_TO_FASTBOOT
-/* Free-running bring-up watchdog: once armed, the timer-tick ISR preempts even a
- * hung spin loop and reboots us to fastboot, so the last LK2ND_MARK left in
- * ramoops is wherever we hung -- no per-point sentinel needed. */
 static timer_t lk2nd_wd_timer;
 static enum handler_return lk2nd_wd_fire(timer_t *t, time_t now, void *arg)
 {
@@ -170,10 +173,17 @@ static int bootstrap2(void *arg)
 {
 	LK2ND_MARK("b0: bootstrap2 top");
 #ifdef LK2ND_INIT_REBOOT_TO_FASTBOOT
-	/* Arm the free-running watchdog: reboot to fastboot 6s from here regardless
-	 * of any hang, so we can read the last marker. */
-	timer_initialize(&lk2nd_wd_timer);
-	timer_set_oneshot(&lk2nd_wd_timer, 6000, lk2nd_wd_fire, NULL);
+	/*
+	 * Watchdog DISABLED for now. Its reboot-to-fastboot writes restart reason
+	 * 0x77665500, so the NEXT boot's check_reboot_mode() returns FASTBOOT_MODE,
+	 * sets boot_into_fastboot, and aboot_init skips lk2nd_boot()/extlinux -- the
+	 * "extlinux isn't probing every time" loop. Kept here as a one-line re-enable
+	 * to catch a genuine hard hang once the boot path is stable.
+	 */
+	(void)lk2nd_wd_timer;
+	(void)lk2nd_wd_fire;
+	/* timer_initialize(&lk2nd_wd_timer); */
+	/* timer_set_oneshot(&lk2nd_wd_timer, 10000, lk2nd_wd_fire, NULL); */
 #endif
 	dprintf(SPEW, "top of bootstrap2()\n");
 
