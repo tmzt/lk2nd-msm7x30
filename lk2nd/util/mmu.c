@@ -57,3 +57,15 @@ bool lk2nd_mmu_map_ram_dynamic(const char *name, uintptr_t start, uint32_t size)
 				 MMU_MEMORY_TYPE_NORMAL_WRITE_BACK_ALLOCATE |
 				 MMU_MEMORY_AP_READ_WRITE | MMU_MEMORY_XN);
 }
+
+const char *lk2nd_mmu_try_map_ram_dynamic(uintptr_t start, uint32_t size)
+{
+	/* Same flags as lk2nd_mmu_map_ram_dynamic(), but return the failure reason
+	 * (NULL on success) WITHOUT logging, so the caller can downgrade it to a
+	 * warning when a static mapping / fallback already covers the region. */
+	return try_map(start, size,
+		       MMU_MEMORY_TYPE_NORMAL_WRITE_THROUGH |
+		       MMU_MEMORY_AP_READ_WRITE | MMU_MEMORY_XN,
+		       MMU_MEMORY_TYPE_NORMAL_WRITE_BACK_ALLOCATE |
+		       MMU_MEMORY_AP_READ_WRITE | MMU_MEMORY_XN);
+}

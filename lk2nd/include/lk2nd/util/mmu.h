@@ -48,4 +48,19 @@ bool lk2nd_mmu_map_ram_wt(const char *name, uintptr_t start, uint32_t size);
  */
 bool lk2nd_mmu_map_ram_dynamic(const char *name, uintptr_t start, uint32_t size);
 
+/**
+ * lk2nd_mmu_try_map_ram_dynamic() - Like lk2nd_mmu_map_ram_dynamic() but does
+ * not log on failure.
+ * @start: Start address of the memory region
+ * @size: Total size of the memory region
+ *
+ * Same validation and mapping as lk2nd_mmu_map_ram_dynamic(), but returns the
+ * failure reason string instead of logging it (CRITICAL). Lets the caller decide
+ * how to handle/log a decline -- e.g. downgrade it to a warning when a static
+ * mapping or other fallback already covers the region.
+ *
+ * Return: NULL on success, otherwise a short human-readable failure reason.
+ */
+const char *lk2nd_mmu_try_map_ram_dynamic(uintptr_t start, uint32_t size);
+
 #endif /* LK2ND_UTIL_MMU_H */

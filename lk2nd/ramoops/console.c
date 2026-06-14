@@ -37,31 +37,56 @@
 
 /*
  * Linux carves this 0x40000 ramoops region (qcom-msm7630-htc-speedy.dts) into
- * dump (record-size 0x1000) + console (0x30000) + pmsg (0x2000). The dump zones
- * are laid out FIRST, so the *console* zone -- what /sys/fs/pstore/console-ramoops
- * reads -- sits at base + (region - console - pmsg), NOT at the region base.
+ * dump (record-size 0x1000) + console + pmsg (0x2000), laid out in that order.
+ * The *console* zone -- what /sys/fs/pstore/console-ramoops reads -- therefore
+ * sits at base + (region - console - pmsg), NOT at the region base.
+ *
+ * IMPORTANT: ramoops runs every zone size through rounddown_pow_of_two()
+ * (fs/pstore/ram.c). The DT *asks* for a 0x30000 console, but 0x30000 is not a
+ * power of two, so Linux silently uses 0x20000 and the leftover (0x1E000)
+ * becomes 30 dump records. These constants MUST match Linux's *effective*
+ * (post-rounddown) layout -- i.e. powers of two; keep the DT console-size at
+ * 0x20000 too so source and hardware agree. Verified via /proc/iomem:
+ *   2fc00000-2fc1dfff  ramoops:dmesg    (30 x 0x1000)
+ *   2fc1e000-2fc3dfff  ramoops:console  (0x20000)  <- zone base 0x2FC1E000
+ *   2fc3e000-2fc3ffff  ramoops:pmsg     (0x2000)
  */
-#define RAMOOPS_CONSOLE_ZONE_SIZE	0x30000u
+#define RAMOOPS_CONSOLE_ZONE_SIZE	0x20000u
 #define RAMOOPS_PMSG_SIZE		0x2000u
 #define RAMOOPS_DUMP_SIZE \
 	(LK2ND_RAMOOPS_CONSOLE_SIZE - RAMOOPS_CONSOLE_ZONE_SIZE - RAMOOPS_PMSG_SIZE)
 #define RAMOOPS_CONSOLE_ZONE_BASE \
 	(LK2ND_RAMOOPS_CONSOLE_BASE + RAMOOPS_DUMP_SIZE)
 
-#define PRAM		((volatile struct pram_buf *)(uintptr_t)LK2ND_RAMOOPS_CONSOLE_BASE)
-#define PRAM_DATA	((void *)(uintptr_t)(LK2ND_RAMOOPS_CONSOLE_BASE + sizeof(struct pram_buf)))
-#define PRAM_DATA_SIZE	(LK2ND_RAMOOPS_CONSOLE_SIZE - sizeof(struct pram_buf))
+/* Live mirror targets the Linux *console* zone (0x2FC1E000), so it surfaces as
+ * /sys/fs/pstore/console-ramoops-0 after a warm reboot -- NOT the region base,
+ * which is the dump zone Linux re-frames and zaps. */
+#define PRAM		((volatile struct pram_buf *)(uintptr_t)RAMOOPS_CONSOLE_ZONE_BASE)
+#define PRAM_DATA	((void *)(uintptr_t)(RAMOOPS_CONSOLE_ZONE_BASE + sizeof(struct pram_buf)))
+#define PRAM_DATA_SIZE	(RAMOOPS_CONSOLE_ZONE_SIZE - sizeof(struct pram_buf))
 
 static bool console_ready;
 
 void lk2nd_console_init(void)
 {
 	uint32_t n;
+	const char *fail;
 
-	if (!lk2nd_mmu_map_ram_dynamic("ramoops-console",
-				       LK2ND_RAMOOPS_CONSOLE_BASE,
-				       LK2ND_RAMOOPS_CONSOLE_SIZE))
-		return;
+	/*
+	 * The platform statically maps this region write-through
+	 * (RAMCONSOLE_MEMORY in platform/msm7x30/platform.c), so it is already
+	 * writable and DRAM-coherent. We still try the dynamic map as a sanity
+	 * check, but treat a decline as a non-fatal WARNING and proceed: on msm7x30
+	 * it false-fails ("outside of RAM?") because the dynamic mapper re-checks
+	 * smem's *usable*-DDR banks, which exclude this reserved region. The static
+	 * write-through map plus the reboot-flush fallback have us covered.
+	 */
+	fail = lk2nd_mmu_try_map_ram_dynamic(LK2ND_RAMOOPS_CONSOLE_BASE,
+					     LK2ND_RAMOOPS_CONSOLE_SIZE);
+	if (fail)
+		dprintf(CRITICAL, "WARNING: ramoops-console dynamic map declined (%s); "
+				  "using static write-through map + reboot-flush fallback\n",
+			fail);
 
 	PRAM->sig = PERSISTENT_RAM_SIG;
 
@@ -104,23 +129,31 @@ static void ramoops_write_log(uintptr_t base, uint32_t cap)
 }
 
 /*
- * Flush the *entire* lk debug log into the ramoops region before a (warm) reboot
- * so it survives and is readable from Linux regardless of where we stopped --
- * even before lk2nd_console_init() ran (early hangs). Write it to BOTH spots so
- * one survives: the Linux console zone (-> pstore /sys/fs/pstore/console-ramoops-0)
- * and the region base (raw `memcat 0x2FC00000` fallback, where we used to drop
- * breadcrumbs). Both use the same pram_buf header.
+ * Commit the Linux console zone before a (warm) reboot so the log survives and is
+ * readable from Linux: on the next boot ramoops sees the "DBGC" sig at
+ * RAMOOPS_CONSOLE_ZONE_BASE (0x2FC1E000), copies it to the old log, and exposes
+ * it as /sys/fs/pstore/console-ramoops-0. Raw fallback without pstore:
+ * `memcat 0x2FC1E00C` (zone base + sizeof(struct pram_buf)).
+ *
+ * With the live mirror up, the zone already holds the full rolling log with a
+ * valid header + per-char size, so we just need a barrier. We only fall back to a
+ * one-shot log_copy() flush when the mirror never came up (e.g. an early hang
+ * before lk2nd_console_init()) -- otherwise that flush would clobber the richer
+ * live ring with just lk's last 32 KB.
+ *
+ * Either way, do NOT write the region base (0x2FC00000): that is the *dump* zone,
+ * which Linux re-frames into 4 KB records and zaps on boot, destroying any
+ * continuous log written there (the "repeated DBGC + zeros" we used to see).
  */
 void lk2nd_ramoops_dump_log(void)
 {
-	ramoops_write_log(RAMOOPS_CONSOLE_ZONE_BASE,
-			  RAMOOPS_CONSOLE_ZONE_SIZE - sizeof(struct pram_buf));
-	ramoops_write_log(LK2ND_RAMOOPS_CONSOLE_BASE,
-			  RAMOOPS_DUMP_SIZE - sizeof(struct pram_buf));
+	if (!console_ready)
+		ramoops_write_log(RAMOOPS_CONSOLE_ZONE_BASE,
+				  RAMOOPS_CONSOLE_ZONE_SIZE - sizeof(struct pram_buf));
 
-	/* Region is mapped cached (part of the DRAM section), so commit the log +
-	 * headers to DRAM before the reset that follows -- Linux reads DRAM after
-	 * the warm reboot. */
+	/* DRAM is mapped write-through, so the log + headers are already in DRAM;
+	 * the dsb just drains the write buffer before the reset that follows --
+	 * Linux reads DRAM after the warm reboot. */
 	__asm__ volatile("dsb" ::: "memory");
 }
 

@@ -107,8 +107,11 @@ void platform_init(void)
  * (arch/arm/mmu.c, platform_use_identity_mmu_mappings() returns 1) so every
  * address is translated and no stray early access translation-faults, then
  * override the regions we care about in platform_init_mmu_mappings():
- *   - low DRAM (lk code/heap, kernel load, scratch) as Normal cached/executable
- *     -- instruction fetch and the LDREX/STREX used by lk's locks need Normal,
+ *   - low DRAM (lk code/heap, kernel load, scratch, and the ramoops console
+ *     buffer @0x2FC00000) as Normal write-through cached/executable -- instruction
+ *     fetch and the LDREX/STREX used by lk's locks need Normal. Write-through
+ *     keeps every logged byte (and the kernel image) coherent in DRAM, so a warm
+ *     reboot / Linux sees it without an explicit cache flush,
  *   - the proc_comm/SMEM shared-RAM section uncached (strongly-ordered),
  *   - the peripheral MMIO window as non-shared device.
  */
