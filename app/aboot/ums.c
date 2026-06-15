@@ -610,7 +610,17 @@ static void cmd_oem_ums(const char *arg, void *data, unsigned sz)
 		return;
 	}
 
-	dprintf(INFO, "ums: target '%s'\n", target);
+	{
+		bdev_t *bd = ums_luns[0].bdev;
+		char info[MAX_RSP_SIZE];
+
+		/* Report the resolved mapping (target -> bdev) to the host. */
+		snprintf(info, MAX_RSP_SIZE - 4, "ums: %s -> %s (%llu blocks)",
+			 target, bd->name, (unsigned long long)bd->block_count);
+		dprintf(INFO, "%s\n", info);
+		fastboot_info(info);
+	}
+
 	fastboot_okay("");		/* ack over the still-up fastboot gadget */
 	ums_session();
 }
