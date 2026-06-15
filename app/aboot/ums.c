@@ -24,6 +24,7 @@
 #include <arch/defines.h>
 #include <target.h>
 #include <kernel/event.h>
+#include <kernel/thread.h>
 #include <dev/udc.h>
 #include <lib/bio.h>
 #include <partition_parser.h>
@@ -115,6 +116,9 @@ static volatile int ums_txn_done;
 
 static event_t ums_online_evt;
 static volatile int ums_online;
+static volatile int ums_exit;		/* set when Vol-Up requests teardown */
+static volatile int ums_session_active;	/* a UMS session is running */
+static thread_t *ums_watch_thread;	/* Vol-Up watcher, created once */
 
 static uint8_t sense_key, sense_asc, sense_ascq;
 
@@ -135,16 +139,37 @@ static void ums_complete(struct udc_request *req, unsigned actual, int status)
 }
 
 /*
+ * Wait for the in-flight ums_req to complete. No timeout: the ums_watch()
+ * thread polls Vol-Up off the transfer path and, on teardown, sets ums_exit
+ * and signals ums_txn to wake us here; ums_complete() signals it on normal
+ * completion. On teardown return -1, leaving the request queued for
+ * ums_session()'s udc_stop() to flush (this hsusb driver implements no
+ * udc_request_cancel). Returns 0 once the request completed.
+ */
+static int ums_wait_txn(void)
+{
+	for (;;) {
+		event_wait(&ums_txn);
+		if (ums_exit)
+			return -1;
+		if (ums_txn_done)
+			return 0;
+	}
+}
+
+/*
  * bulk IN (device -> host), blocking. Chunked at UMS_USB_XFER and looped: this
  * hsusb controller does not move a large transfer in a single request (it
  * stops short), so a one-shot queue would truncate the data phase. Returns
- * bytes sent or -1.
+ * bytes sent or -1 (also on Vol-Up teardown; the caller unwinds to ums_run).
  */
 static int ums_send(void *buf, unsigned len)
 {
 	unsigned char *p = buf;
 	unsigned total = len;
 
+	if (ums_exit)			/* torn down: do not re-queue ums_req */
+		return -1;
 	arch_clean_invalidate_cache_range((addr_t)buf, ROUNDUP(len, CACHE_LINE));
 	while (len) {
 		unsigned xfer = len > UMS_USB_XFER ? UMS_USB_XFER : len;
@@ -155,8 +180,7 @@ static int ums_send(void *buf, unsigned len)
 		ums_req->complete = ums_complete;
 		if (udc_request_queue(ums_in, ums_req))
 			return -1;
-		event_wait(&ums_txn);
-		if (ums_txn_status)
+		if (ums_wait_txn() || ums_txn_status)
 			return -1;
 		p += xfer;
 		len -= xfer;
@@ -170,6 +194,8 @@ static int ums_recv(void *buf, unsigned len)
 	unsigned char *p = buf;
 	unsigned got = 0;
 
+	if (ums_exit)			/* torn down: do not re-queue ums_req */
+		return -1;
 	while (len) {
 		unsigned xfer = len > UMS_USB_XFER ? UMS_USB_XFER : len;
 
@@ -179,8 +205,7 @@ static int ums_recv(void *buf, unsigned len)
 		ums_req->complete = ums_complete;
 		if (udc_request_queue(ums_out, ums_req))
 			return -1;
-		event_wait(&ums_txn);
-		if (ums_txn_status)
+		if (ums_wait_txn() || ums_txn_status)
 			return -1;
 		got += ums_txn_actual;
 		p += ums_txn_actual;
@@ -193,12 +218,14 @@ static int ums_recv(void *buf, unsigned len)
 }
 
 /*
- * Receive the next CBW on bulk OUT, but wake every UMS_POLL_MS to check Vol-Up
- * so we can exit even while the host is idle. Returns bytes, -1 on error,
- * -2 if Vol-Up was pressed.
+ * Receive the next CBW on bulk OUT. ums_wait_txn() wakes every UMS_POLL_MS to
+ * poll Vol-Up, so we exit even while the host is idle. Returns bytes or -1
+ * (error or Vol-Up teardown -- ums_run() returns to fastboot either way).
  */
 static int ums_recv_cbw(void *buf, unsigned len)
 {
+	if (ums_exit)
+		return -1;
 	ums_txn_done = 0;
 	ums_req->buf = (void *)PA((addr_t)buf);
 	ums_req->length = len;
@@ -206,20 +233,7 @@ static int ums_recv_cbw(void *buf, unsigned len)
 	if (udc_request_queue(ums_out, ums_req))
 		return -1;
 
-	for (;;) {
-		event_wait_timeout(&ums_txn, UMS_POLL_MS);
-		if (ums_txn_done)
-			break;
-		if (target_volume_up()) {
-			/*
-			 * Leave the pending OUT request queued; ums_session()'s
-			 * udc_stop() flushes all endpoints right after. (This
-			 * hsusb driver implements no udc_request_cancel.)
-			 */
-			return -2;
-		}
-	}
-	if (ums_txn_status)
+	if (ums_wait_txn() || ums_txn_status)
 		return -1;
 	arch_invalidate_cache_range((addr_t)buf, ROUNDUP(ums_txn_actual, CACHE_LINE));
 	return (int)ums_txn_actual;
@@ -445,21 +459,23 @@ csw:
 /* ---- service loop --------------------------------------------------------- */
 static void ums_run(void)
 {
-	/* Wait for enumeration; Vol-Up can still abort before the host mounts. */
+	/* Wait for enumeration; Vol-Up (via ums_watch) can still abort here. */
 	while (!ums_online) {
-		event_wait_timeout(&ums_online_evt, UMS_POLL_MS);
-		if (ums_online)
-			break;
-		if (target_volume_up())
+		event_wait(&ums_online_evt);
+		if (ums_exit)
 			return;
 	}
 	dprintf(INFO, "ums: online, serving %u LUN(s); Vol-Up to exit\n", ums_nluns);
 
 	for (;;) {
 		struct cbw cbw;
-		int n = ums_recv_cbw(ums_buf, CBW_LEN);
+		int n;
 
-		if (n < 0)		/* -1 error or -2 Vol-Up: return to fastboot */
+		if (ums_exit)			/* teardown requested between commands */
+			return;
+
+		n = ums_recv_cbw(ums_buf, CBW_LEN);
+		if (n < 0)			/* error or Vol-Up: return to fastboot */
 			return;
 		if ((unsigned)n < CBW_LEN)
 			continue;
@@ -469,6 +485,8 @@ static void ums_run(void)
 			continue;
 
 		ums_handle(&cbw);
+		if (ums_exit)			/* Vol-Up during the data/CSW phase */
+			return;
 	}
 }
 
@@ -526,9 +544,33 @@ static struct udc_device ums_udc_device = {
 	.serialno	= "lk2nd",
 };
 
-/* Once-only resources independent of the controller (events + DMA buffer).
- * Endpoints and the request are (re)allocated per session after udc_init(),
- * because udc_stop()+udc_init() reset the controller and its queue heads. */
+/*
+ * Vol-Up watcher. A dedicated thread keeps the PMIC poll off the USB transfer
+ * path: while a session is active it reads Vol-Up every UMS_POLL_MS and, when
+ * pressed, requests teardown (ums_exit) and signals both wait events so a
+ * thread blocked in a transfer or in the pre-online wait wakes and unwinds.
+ * Created once and left running; idle (just sleeping) when no session is up.
+ */
+static int ums_watch(void *arg)
+{
+	(void)arg;
+	for (;;) {
+		thread_sleep(UMS_POLL_MS);
+		if (!ums_session_active || ums_exit)
+			continue;
+		if (target_volume_up()) {
+			ums_exit = 1;
+			event_signal(&ums_txn, 0);	/* wake a blocked transfer */
+			event_signal(&ums_online_evt, 0);	/* and pre-online wait */
+		}
+	}
+	return 0;
+}
+
+/* Once-only resources independent of the controller (events, DMA buffer and
+ * the Vol-Up watcher thread). Endpoints and the request are (re)allocated per
+ * session after udc_init(), because udc_stop()+udc_init() reset the controller
+ * and its queue heads. */
 static int ums_resources_init(void)
 {
 	if (ums_inited)
@@ -540,6 +582,12 @@ static int ums_resources_init(void)
 	ums_buf = memalign(CACHE_LINE, ROUNDUP(UMS_CHUNK, CACHE_LINE));
 	if (!ums_buf)
 		return -1;
+
+	ums_watch_thread = thread_create("ums-volup", ums_watch, NULL,
+					 DEFAULT_PRIORITY, DEFAULT_STACK_SIZE);
+	if (!ums_watch_thread)
+		return -1;
+	thread_resume(ums_watch_thread);
 
 	ums_inited = 1;
 	return 0;
@@ -602,6 +650,8 @@ static unsigned ums_build_lun(const char *target, int want_write)
 static void ums_session(void)
 {
 	ums_online = 0;
+	ums_exit = 0;
+	ums_session_active = 1;
 
 	/*
 	 * fastboot -> UMS. udc_stop() resets the controller, so a full
@@ -627,6 +677,7 @@ static void ums_session(void)
 	ums_run();
 
 back:
+	ums_session_active = 0;
 	/* UMS -> fastboot: reset + re-init again; fastboot re-allocates its own. */
 	dprintf(INFO, "ums: returning to fastboot\n");
 	udc_stop();
