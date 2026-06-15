@@ -4856,6 +4856,66 @@ void cmd_reboot_bootloader(const char *arg, void *data, unsigned sz)
 	reboot_device(FASTBOOT_MODE);
 }
 
+#ifndef DISABLE_FASTBOOT_CMDS
+/* Format a byte count as a short human-readable string, e.g. "4.0M". */
+static void fmt_human_size(unsigned long long bytes, char *out, unsigned n)
+{
+	static const char units[] = "BKMGT";
+	unsigned long long rem = 0;
+	unsigned u = 0;
+
+	while (bytes >= 1024 && u < sizeof(units) - 2) {
+		rem = bytes % 1024;
+		bytes /= 1024;
+		u++;
+	}
+	snprintf(out, n, "%llu.%llu%c", bytes, (rem * 10) / 1024, units[u]);
+}
+
+/*
+ * Dump the parsed partition table over fastboot.
+ * fastboot oem dump-partitions emits a header with the partition count and
+ * block size, then for each partition an INFO line with the index, name,
+ * start LBA and type, followed by a line with the size in blocks, bytes and
+ * human-readable form.
+ */
+static void cmd_oem_dump_partitions(const char *arg, void *data, unsigned sz)
+{
+	struct partition_entry *entries = partition_get_partition_entries();
+	unsigned count = partition_get_partition_count();
+	unsigned blocksize = mmc_get_device_blocksize();
+	char response[MAX_RSP_SIZE];
+	unsigned i;
+
+	/*
+	 * fastboot_info() prepends a 4-byte "INFO" tag and the host reads the
+	 * reply into a single MAX_RSP_SIZE buffer, so cap each line at
+	 * MAX_RSP_SIZE - 4 to avoid overflowing it.
+	 */
+	snprintf(response, MAX_RSP_SIZE - 4,
+		 "partitions=%u blocksize=%u", count, blocksize);
+	fastboot_info(response);
+
+	for (i = 0; i < count; i++) {
+		struct partition_entry *p = &entries[i];
+		unsigned long long bytes = (unsigned long long)p->size * blocksize;
+		char human[12];
+
+		fmt_human_size(bytes, human, sizeof(human));
+		snprintf(response, MAX_RSP_SIZE - 4,
+			 "%2u %-12.12s lba=0x%llx t=0x%x",
+			 i, (char *)p->name, p->first_lba, p->dtype);
+		fastboot_info(response);
+		snprintf(response, MAX_RSP_SIZE - 4,
+			 "      %llu blk  0x%llx B  %s",
+			 (unsigned long long)p->size, bytes, human);
+		fastboot_info(response);
+	}
+	fastboot_okay("");
+}
+FASTBOOT_REGISTER("oem dump-partitions", cmd_oem_dump_partitions);
+#endif
+
 #if !ABOOT_STANDALONE
 void cmd_oem_enable_charger_screen(const char *arg, void *data, unsigned size)
 {
