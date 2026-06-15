@@ -1371,17 +1371,41 @@ int check_aboot_addr_range_overlap(uintptr_t start, uint32_t size)
  */
 int check_ddr_addr_range_bound(uintptr_t start, uint32_t size)
 {
-#ifdef ABOOT_IGNORE_DDR_RANGE_CHECK
+#ifdef ABOOT_DDR_RANGE_BANK1
 	/*
-	 * The SMEM RAM partition table does not describe the usable DDR layout
-	 * on this target: get_ddr_start()/smem_get_ddr_size() both return 0, so
-	 * the range below would reject every address. (Same reason DDR_START is
-	 * hardcoded and target_dev_tree_mem() is a no-op.) Trust the caller, as
-	 * the stock bootloader does; check_aboot_addr_range_overlap() still keeps
-	 * the image clear of lk's own memory.
+	 * get_ddr_start()/smem_get_ddr_size() are unusable on this SoC. Its SMEM
+	 * RAM table tags entries with type != SYS_MEMORY, so is_ddr() matches none
+	 * and both return 0, which would reject every address. Bank 1 is reported
+	 * correctly though: the partition at the hardcoded DDR_START. lk2nd only
+	 * stages the kernel, ramdisk and tags in bank 1, so validate against it.
+	 * Bank 2 is neither needed nor present in the table.
 	 */
-	(void)start;
-	(void)size;
+	uint64_t ddr_start = 0, ddr_size = 0;
+	uintptr_t pa_start_addr = PA(start);
+	ram_partition ptn;
+	unsigned len, i;
+
+	if ((UINT_MAX - start) < size)
+		return -1;
+
+	if (smem_ram_ptable_init_v1()) {
+		len = smem_get_ram_ptable_len();
+		for (i = 0; i < len; i++) {
+			smem_get_ram_ptable_entry(&ptn, i);
+			if (ptn.start == DDR_START) {
+				ddr_start = PA((uintptr_t)ptn.start);
+				ddr_size = ptn.size;
+				break;
+			}
+		}
+	}
+	if (!ddr_size)		/* bank 1 not in SMEM: trust the caller */
+		return 0;
+
+	if (pa_start_addr < ddr_start ||
+	    pa_start_addr >= ddr_start + ddr_size ||
+	    (pa_start_addr + size) > ddr_start + ddr_size)
+		return -1;
 	return 0;
 #else
 	uintptr_t ddr_pa_start_addr = PA(get_ddr_start());

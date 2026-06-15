@@ -37,15 +37,14 @@ DEFINES += LK2ND_RAMOOPS_CONSOLE_SIZE=0x40000
 # handoff is recoverable and the ramoops log is captured.
 DEFINES += LK2ND_INIT_REBOOT_TO_FASTBOOT=1
 
-# The SMEM RAM partition table on this HTC msm7x30 does not describe the usable
-# DDR layout: 'fastboot oem dump-mem-layout' reports ddr_start=0/ddr_size=0
-# (the entries aren't in the v1/v2 format lk's parser reads). cmd_boot() and
-# boot_linux_from_mmc() validate the boot image's kernel/ramdisk/tags addresses
-# with check_ddr_addr_range_bound(), which uses that empty [0,0] window and so
-# rejects every address ("kernel/ramdisk addresses are not valid" -> fastboot
-# boot fails). Trust the image's addresses like HBOOT does -- the paired
-# check_aboot_addr_range_overlap() still keeps it clear of lk2nd's own memory.
-# (Same root cause as the hardcoded DDR_START and the no-op target_dev_tree_mem.)
-DEFINES += ABOOT_IGNORE_DDR_RANGE_CHECK=1
+# get_ddr_start()/smem_get_ddr_size() are unusable on this msm7x30. Its SMEM RAM
+# table tags entries with type != SYS_MEMORY, so is_ddr() matches none and both
+# return 0, and check_ddr_addr_range_bound() would then reject every boot-image
+# address ("kernel/ramdisk addresses are not valid"). The table does report bank
+# 1 correctly ('fastboot oem dump-mem-layout': the partition at DDR_START,
+# 0x04000000 + 0x0c000000), and lk2nd only stages the kernel, ramdisk and tags
+# in bank 1, so validate boot addresses against that bank. Bank 2 is not needed
+# and is absent from the table.
+DEFINES += ABOOT_DDR_RANGE_BANK1=1
 
 include lk2nd/project/lk2nd.mk
