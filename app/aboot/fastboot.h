@@ -37,6 +37,7 @@
 
 int fastboot_init(void *xfer_buffer, unsigned max);
 void fastboot_stop(void);
+void fastboot_gadget_restart(void);
 
 /* register a command handler
  * - command handlers will be called if their prefix matches

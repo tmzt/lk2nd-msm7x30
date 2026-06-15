@@ -775,3 +775,13 @@ void fastboot_stop(void)
 {
 	usb_if.udc_stop();
 }
+
+/* Re-register and restart the fastboot gadget after a runtime gadget switch
+ * (e.g. returning from UMS mode). Pairs with the udc_stop() +
+ * udc_unregister_current_gadget() the other gadget does on teardown. The
+ * fastboot endpoints/request allocated in fastboot_init() are reused. */
+void fastboot_gadget_restart(void)
+{
+	usb_if.udc_register_gadget(&fastboot_gadget);
+	usb_if.udc_start();
+}
