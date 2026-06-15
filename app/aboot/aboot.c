@@ -2248,13 +2248,13 @@ int boot_linux_from_mmc(void)
 		dtb = dev_tree_appended(image_buf, dtb_image_size, dtb_offset,
 				(void *)hdr->tags_addr);
 		if (!dtb) {
-			dprintf(CRITICAL, "ERROR: Appended Device Tree Blob not found\n");
-#if WITH_LK2ND_DEVICE_2ND
-			if (lk2nd_device2nd_have_atags())
-				boot_type |= BOOT_ATAGS_COPY;
-			else
-#endif
-			return -1;
+			/*
+			 * dtb is optional: a CONFIG_ARM_APPENDED_DTB kernel
+			 * carries its own and merges the ATAGS we generate, so
+			 * fall back to ATAGS instead of refusing to boot.
+			 */
+			dprintf(INFO, "Appended device tree not found, booting with atags\n");
+			boot_type |= BOOT_ATAGS_COPY;
 		}
 	}
 	#endif
@@ -3489,14 +3489,14 @@ void cmd_boot(const char *arg, void *data, unsigned sz)
 		dtb = dev_tree_appended((void*)(ptr + page_size),
 					hdr->kernel_size, dtb_offset,
 					(void *)hdr->tags_addr);
-#if WITH_LK2ND_DEVICE_2ND
-		if (!dtb && lk2nd_device2nd_have_atags())
-			boot_type |= BOOT_ATAGS_COPY;
-		else
-#endif
 		if (!dtb) {
-			fastboot_fail("dtb not found");
-			goto boot_failed;
+			/*
+			 * dtb is optional: a CONFIG_ARM_APPENDED_DTB kernel
+			 * carries its own and merges the ATAGS we generate, so
+			 * fall back to ATAGS instead of refusing to boot.
+			 */
+			dprintf(INFO, "cmd_boot: no dtb in image, booting with atags\n");
+			boot_type |= BOOT_ATAGS_COPY;
 		}
 	}
 #endif
