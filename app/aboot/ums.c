@@ -117,6 +117,7 @@ static volatile int ums_txn_done;
 static event_t ums_online_evt;
 static volatile int ums_online;
 static volatile int ums_exit;		/* set when Vol-Up requests teardown */
+static volatile int ums_fault;		/* set on a write error: bail after CSW */
 static volatile int ums_session_active;	/* a UMS session is running */
 static thread_t *ums_watch_thread;	/* Vol-Up watcher, created once */
 
@@ -377,7 +378,12 @@ static uint8_t ums_write10(unsigned lun, const struct cbw *cbw, uint32_t *residu
 		if (ums_recv(ums_buf, want) != (int)want)
 			return CSW_FAILED;
 		if (bio_write_block(ums_luns[lun].bdev, ums_buf, lba, blks) < 0) {
+			dprintf(CRITICAL,
+				"ums: write failed on %s at lba %u (%u blk); "
+				"returning to fastboot\n",
+				ums_luns[lun].bdev->name, lba, blks);
 			set_sense(SK_MEDIUM_ERROR, ASC_WRITE_FAULT, 0);
+			ums_fault = 1;	/* tear down after the CSW is sent */
 			return CSW_FAILED;
 		}
 		*residue -= want;
@@ -487,6 +493,10 @@ static void ums_run(void)
 		ums_handle(&cbw);
 		if (ums_exit)			/* Vol-Up during the data/CSW phase */
 			return;
+		if (ums_fault) {		/* write error: CSW sent, now bail */
+			dprintf(INFO, "ums: write fault, returning to fastboot\n");
+			return;
+		}
 	}
 }
 
@@ -651,6 +661,7 @@ static void ums_session(void)
 {
 	ums_online = 0;
 	ums_exit = 0;
+	ums_fault = 0;
 	ums_session_active = 1;
 
 	/*
