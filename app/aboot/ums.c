@@ -30,12 +30,8 @@
 #include "fastboot.h"
 
 /* ---- configuration -------------------------------------------------------- */
-/*
- * Partitions exposed as LUNs. On this device lk's MBR name synthesis labels
- * the cache partition "persist" (same partition number), so target that.
- */
-static const char *const ums_part_names[] = { "persist" };
-#define UMS_MAX_LUN	(sizeof(ums_part_names) / sizeof(ums_part_names[0]))
+#define UMS_MAX_LUN	1		/* single LUN for now */
+#define UMS_DEFAULT	"persist"	/* default target: the cache partition */
 #define UMS_CHUNK	(64 * 1024)	/* bdev read granularity into ums_buf */
 #define UMS_USB_XFER	(16 * 1024)	/* max bytes per bulk USB request */
 #define UMS_POLL_MS	100		/* Vol-Up poll cadence while host idle */
@@ -515,43 +511,43 @@ static void ums_add_lun(bdev_t *bd, const char *what)
 	ums_nluns++;
 }
 
-static unsigned ums_build_luns(void)
+/* Map a user-facing partition name to lk's internal MBR-synthesised name. */
+static const char *ums_alias(const char *name)
+{
+	if (!strcmp(name, "cache"))
+		return "persist";	/* this device labels cache as "persist" */
+	return name;
+}
+
+/*
+ * Expose one read-only LUN. "full" exposes the whole eMMC; any other target is
+ * a partition name (aliased). Returns the number of LUNs (0 or 1).
+ */
+static unsigned ums_build_lun(const char *target)
 {
 	char name[32];
-	unsigned i;
 	bdev_t *bd;
+	int idx;
 
 	ums_nluns = 0;
-	for (i = 0; i < UMS_MAX_LUN; i++) {
-		int idx = partition_get_index(ums_part_names[i]);
 
-		if (idx < 0) {
-			dprintf(INFO, "ums: partition '%s' not found\n",
-				ums_part_names[i]);
-			continue;
-		}
-		snprintf(name, sizeof(name), "wrp0p%d", idx);
-		bd = bio_open(name);
-		if (!bd) {
-			dprintf(INFO, "ums: '%s' (%s) has no bdev\n",
-				ums_part_names[i], name);
-			continue;
-		}
-		ums_add_lun(bd, ums_part_names[i]);
-	}
-
-	/*
-	 * Fall back to the whole eMMC so 'oem ums' still works for inspection
-	 * when the named partition is absent (this device's MBR name synthesis
-	 * may not produce it). Run 'fastboot oem dump-partitions' for real names.
-	 */
-	if (ums_nluns == 0) {
+	if (!strcmp(target, "full")) {
 		bd = bio_open("wrp0");
-		if (bd) {
-			dprintf(INFO, "ums: named partition absent; exposing whole eMMC\n");
+		if (bd)
 			ums_add_lun(bd, "wrp0 (whole eMMC)");
-		}
+		return ums_nluns;
 	}
+
+	target = ums_alias(target);
+	idx = partition_get_index(target);
+	if (idx < 0) {
+		dprintf(INFO, "ums: partition '%s' not found\n", target);
+		return 0;
+	}
+	snprintf(name, sizeof(name), "wrp0p%d", idx);
+	bd = bio_open(name);
+	if (bd)
+		ums_add_lun(bd, target);
 	return ums_nluns;
 }
 
@@ -591,9 +587,17 @@ back:
 	fastboot_gadget_restart();
 }
 
+/*
+ * fastboot oem ums [target]
+ *   (none)  -> persist (the cache partition, default)
+ *   full    -> whole eMMC
+ *   <name>  -> that partition (cache is aliased to persist)
+ */
 static void cmd_oem_ums(const char *arg, void *data, unsigned sz)
 {
-	(void)arg; (void)data; (void)sz;
+	const char *target = (arg && arg[0]) ? arg : UMS_DEFAULT;
+
+	(void)data; (void)sz;
 
 	lk2nd_bdev_init();		/* the fastboot path skips lk2nd_boot() */
 
@@ -601,11 +605,12 @@ static void cmd_oem_ums(const char *arg, void *data, unsigned sz)
 		fastboot_fail("ums: resource alloc failed");
 		return;
 	}
-	if (!ums_build_luns()) {
-		fastboot_fail("ums: no usable block device");
+	if (!ums_build_lun(target)) {
+		fastboot_fail("ums: target not found (try 'full')");
 		return;
 	}
 
+	dprintf(INFO, "ums: target '%s'\n", target);
 	fastboot_okay("");		/* ack over the still-up fastboot gadget */
 	ums_session();
 }
