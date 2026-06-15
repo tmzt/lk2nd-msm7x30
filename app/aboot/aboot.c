@@ -5843,21 +5843,25 @@ void aboot_init(const struct app_descriptor *app)
 normal_boot:
 #ifdef LK2ND_INIT_REBOOT_TO_FASTBOOT
 	/*
-	 * Bring-up boot selector: hold Volume-Up -> take the normal fastboot path
-	 * (which under this flag reboots to HBOOT fastboot -- that's fine);
-	 * otherwise the default extlinux path. check_reboot_mode() and the (uninit)
-	 * keypad are unreliable here -- a stale FASTBOOT_MODE restart reason and
-	 * keypad junk would otherwise force fastboot every boot -- so read the key
-	 * via the target_volume_up() hook (PM8058 GPIO 27).
+	 * Bring-up boot selector: hold Volume-Up -> enter lk2nd's own USB fastboot;
+	 * otherwise take the default extlinux path. check_reboot_mode() and the
+	 * (uninit) keypad are unreliable here -- a stale FASTBOOT_MODE restart
+	 * reason and keypad junk would otherwise force fastboot every boot -- so
+	 * read the key via the target_volume_up() hook (PM8058 GPIO 27).
 	 */
 	boot_into_fastboot = target_volume_up();
 	boot_into_recovery = 0;
+	dprintf(CRITICAL, "a4: boot path = %s (volup=%d)\n",
+		boot_into_fastboot ? "fastboot" : "extlinux", boot_into_fastboot);
 #endif
 	if (!boot_into_fastboot)
 	{
 #if WITH_LK2ND_BOOT
 		if (!boot_into_recovery)
 			lk2nd_boot();
+#endif
+#ifdef LK2ND_INIT_REBOOT_TO_FASTBOOT
+		dprintf(CRITICAL, "a4b: lk2nd_boot returned (no extlinux) -> boot partition\n");
 #endif
 
 		if (target_is_emmc_boot())
@@ -5935,6 +5939,9 @@ fastboot:
 	if (target_is_emmc_boot())
 		partition_dump();
 
+#ifdef LK2ND_INIT_REBOOT_TO_FASTBOOT
+	dprintf(CRITICAL, "a5: entering lk2nd USB fastboot\n");
+#endif
 	/* initialize and start fastboot (lk2nd's own USB fastboot) */
 #if !VERIFIED_BOOT_2
 	fastboot_init(target_get_scratch_address(), target_get_max_flash_size());
