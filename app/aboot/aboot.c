@@ -50,6 +50,7 @@
 #include <mmc.h>
 #include <partition_parser.h>
 #include <ab_partition_parser.h>
+#include <smem.h>
 #include <verifiedboot.h>
 #include <platform.h>
 #include <crypto_hash.h>
@@ -4914,6 +4915,88 @@ static void cmd_oem_dump_partitions(const char *arg, void *data, unsigned sz)
 	fastboot_okay("");
 }
 FASTBOOT_REGISTER("oem dump-partitions", cmd_oem_dump_partitions);
+
+/* RAM partition category (smem.h): EBI and SDRAM are DDR, the rest are not. */
+static const char *ram_ptn_category(uint32_t c)
+{
+	switch (c) {
+	case SMI:	return "SMI";
+	case EBI1:	return "EBI1";
+	case EBI2:	return "EBI2";
+	case QDSP6:	return "QDSP6";
+	case IRAM:	return "IRAM";
+	case IMEM:	return "IMEM";
+	case EBI0_CS0:	return "EBI0_CS0";
+	case EBI0_CS1:	return "EBI0_CS1";
+	case EBI1_CS0:	return "EBI1_CS0";
+	case EBI1_CS1:	return "EBI1_CS1";
+	case SDRAM:	return "SDRAM";
+	default:	return "?";
+	}
+}
+
+/* RAM partition type (smem.h): only SYS_MEMORY counts as DDR. */
+static const char *ram_ptn_type(uint32_t t)
+{
+	switch (t) {
+	case SYS_MEMORY:		return "SYS";
+	case BOOT_REGION_MEMORY1:	return "BOOT1";
+	case BOOT_REGION_MEMORY2:	return "BOOT2";
+	case APPSBL_MEMORY:		return "APPSBL";
+	case APPS_MEMORY:		return "APPS";
+	default:			return "?";
+	}
+}
+
+/*
+ * Dump the SMEM RAM partition table over fastboot: a header with the entry
+ * count, table version and the derived DDR window (get_ddr_start /
+ * smem_get_ddr_size), then one INFO line per entry with start, size, category
+ * and type (decoded), attribute, domain, the is-DDR verdict and the name.
+ * Shows why a boot address is accepted or rejected by
+ * check_ddr_addr_range_bound() (DDR needs type=SYS and an EBI or SDRAM category).
+ */
+static void cmd_oem_dump_mem_layout(const char *arg, void *data, unsigned sz)
+{
+	char response[MAX_RSP_SIZE];
+	char name[RAM_PART_NAME_LENGTH + 1];
+	ram_partition ptn;
+	unsigned len, i, j;
+
+	if (!smem_ram_ptable_init_v1()) {
+		fastboot_fail("no smem ram partition table");
+		return;
+	}
+
+	len = smem_get_ram_ptable_len();
+	snprintf(response, MAX_RSP_SIZE - 4,
+		 "entries=%u ver=%u ddr=0x%08x+0x%08llx", len,
+		 smem_get_ram_ptable_version(), get_ddr_start(),
+		 (unsigned long long)smem_get_ddr_size());
+	fastboot_info(response);
+
+	for (i = 0; i < len; i++) {
+		smem_get_ram_ptable_entry(&ptn, i);
+
+		/* Sanitize the name; a misparsed entry can hold control bytes. */
+		for (j = 0; j < RAM_PART_NAME_LENGTH && ptn.name[j]; j++) {
+			unsigned char ch = (unsigned char)ptn.name[j];
+			name[j] = (ch >= 0x20 && ch < 0x7f) ? ch : '.';
+		}
+		name[j] = '\0';
+
+		snprintf(response, MAX_RSP_SIZE - 4,
+			 "%2u 0x%08llx+0x%08llx %s/%s %s d=%u ddr=%d %s",
+			 i, (unsigned long long)ptn.start,
+			 (unsigned long long)ptn.size,
+			 ram_ptn_category(ptn.category), ram_ptn_type(ptn.type),
+			 ptn.attr ? "RW" : "RO", ptn.domain,
+			 smem_ram_ptn_is_ddr(&ptn), name);
+		fastboot_info(response);
+	}
+	fastboot_okay("");
+}
+FASTBOOT_REGISTER("oem dump-mem-layout", cmd_oem_dump_mem_layout);
 #endif
 
 #if !ABOOT_STANDALONE
