@@ -124,6 +124,14 @@ uint32_t target_ddr_cfg_reg(void);
 int target_volume_up(void);
 uint32_t target_volume_down(void);
 
+/*
+ * USB Mass Storage ('oem ums') target policy: the default LUN's partition name
+ * and a filter mapping a user-facing name to the device's internal partition
+ * name. Defaults (target/init.c) are "cache" and an identity filter.
+ */
+const char *target_ums_default_lun(void);
+const char *target_ums_filter(const char *name);
+
 bool target_is_pmi_enabled(void);
 #if PON_VIB_SUPPORT
 struct qpnp_hap;

@@ -164,6 +164,18 @@ __WEAK uint32_t target_volume_down()
 	return 0;
 }
 
+/* USB Mass Storage ('oem ums') target policy: the default LUN and a filter
+ * mapping a user-facing partition name to the device's internal name. */
+__WEAK const char *target_ums_default_lun(void)
+{
+	return "cache";
+}
+
+__WEAK const char *target_ums_filter(const char *name)
+{
+	return name;
+}
+
 /* Default target does not support continuous splash screen feature. */
 __WEAK int target_cont_splash_screen(void)
 {

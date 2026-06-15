@@ -49,6 +49,7 @@
 #include <platform.h>
 #include <target.h>
 #include <crypto_hash.h>
+#include <string.h>
 
 /* defined in platform/msm_shared/smem_ptable.c */
 extern void smem_add_modem_partitions(struct ptable *flash_ptable);
@@ -108,6 +109,22 @@ int target_volume_up(void)		/* PM8058 GPIO 27, active-low */
 uint32_t target_volume_down(void)	/* PM8058 GPIO 29, active-low */
 {
 	return !((pm8058_irq_rt_status(27) >> 4) & 1);
+}
+
+/*
+ * USB Mass Storage ('oem ums'): this device's MBR labels the cache partition
+ * "persist", so default to it and map the user-facing "cache" onto it.
+ */
+const char *target_ums_default_lun(void)
+{
+	return "persist";
+}
+
+const char *target_ums_filter(const char *name)
+{
+	if (!strcmp(name, "cache"))
+		return "persist";
+	return name;
 }
 
 /* ---- USB / ULPI bring-up (msm7x30 integrated HS-USB PHY) ------------------

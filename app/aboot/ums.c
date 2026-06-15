@@ -5,11 +5,12 @@
  * `fastboot oem ums [target [rw]]` tears down the fastboot gadget and
  * re-enumerates as a USB Mass Storage device exposing one eMMC LUN, backed by
  * the lib/bio block devices lk2nd publishes per partition (wrp0p<index>) or for
- * the whole card (wrp0). The target defaults to the persist (cache) partition;
+ * the whole card (wrp0). The target defaults to target_ums_default_lun() and
+ * user-facing names are mapped through target_ums_filter() (per-target policy);
  * "full" exposes the whole eMMC. The LUN is read-only unless "rw" is given,
- * which is permitted only for persist. Volume-Up tears UMS down and brings
- * fastboot back. The hsusb UDC is single-gadget, so this is a mode switch, not
- * a composite device.
+ * which is permitted only for the default LUN. Volume-Up tears UMS down and
+ * brings fastboot back. The hsusb UDC is single-gadget, so this is a mode
+ * switch, not a composite device.
  */
 
 #include <debug.h>
@@ -34,7 +35,6 @@
 
 /* ---- configuration -------------------------------------------------------- */
 #define UMS_MAX_LUN	1		/* single LUN for now */
-#define UMS_DEFAULT	"persist"	/* default target: the cache partition */
 #define UMS_CHUNK	(64 * 1024)	/* bdev read granularity into ums_buf */
 #define UMS_USB_XFER	(16 * 1024)	/* max bytes per bulk USB request */
 #define UMS_POLL_MS	100		/* Vol-Up poll cadence while host idle */
@@ -615,18 +615,10 @@ static void ums_add_lun(bdev_t *bd, const char *what, int writable)
 	ums_nluns++;
 }
 
-/* Map a user-facing partition name to lk's internal MBR-synthesised name. */
-static const char *ums_alias(const char *name)
-{
-	if (!strcmp(name, "cache"))
-		return "persist";	/* this device labels cache as "persist" */
-	return name;
-}
-
 /*
  * Expose one LUN. "full" exposes the whole eMMC (always read-only); any other
- * target is a partition name (aliased), writable only if want_write is set (the
- * caller restricts that to persist). Returns the number of LUNs (0 or 1).
+ * target is a partition name (mapped via target_ums_filter()), writable only if
+ * want_write is set (the caller restricts that). Returns the LUN count (0/1).
  */
 static unsigned ums_build_lun(const char *target, int want_write)
 {
@@ -643,7 +635,7 @@ static unsigned ums_build_lun(const char *target, int want_write)
 		return ums_nluns;
 	}
 
-	target = ums_alias(target);
+	target = target_ums_filter(target);
 	idx = partition_get_index(target);
 	if (idx < 0) {
 		dprintf(INFO, "ums: partition '%s' not found\n", target);
@@ -698,10 +690,10 @@ back:
 
 /*
  * fastboot oem ums [target [rw]]
- *   (none)      -> persist (the cache partition), read-only
+ *   (none)      -> target_ums_default_lun(), read-only
  *   full        -> whole eMMC, read-only
- *   <name>      -> that partition (cache is aliased to persist), read-only
- *   <name> rw   -> read-write; only permitted for persist
+ *   <name>      -> that partition (mapped via target_ums_filter()), read-only
+ *   <name> rw   -> read-write; only permitted for the default LUN
  */
 static void cmd_oem_ums(const char *arg, void *data, unsigned sz)
 {
@@ -711,7 +703,7 @@ static void cmd_oem_ums(const char *arg, void *data, unsigned sz)
 
 	(void)data; (void)sz;
 
-	/* Parse "[target [mode]]"; the target defaults to persist. */
+	/* Parse "[target [mode]]"; the target defaults to the device's LUN. */
 	if (arg && arg[0]) {
 		unsigned i = 0;
 
@@ -724,18 +716,23 @@ static void cmd_oem_ums(const char *arg, void *data, unsigned sz)
 		while (*mode == ' ')
 			mode++;
 	} else {
-		snprintf(target, sizeof(target), "%s", UMS_DEFAULT);
+		snprintf(target, sizeof(target), "%s", target_ums_default_lun());
 	}
 	want_write = !strcmp(mode, "rw");
 
-	/* Writes are restricted to the persist (cache) partition only. */
+	/* Writes are restricted to the target's default LUN (the safe scratch
+	 * partition); "full" and every other partition stay read-only. */
 	if (want_write) {
 		if (!strcmp(target, "full")) {
 			fastboot_fail("ums: rw not allowed for full");
 			return;
 		}
-		if (strcmp(ums_alias(target), "persist")) {
-			fastboot_fail("ums: rw only allowed for persist");
+		if (strcmp(target_ums_filter(target), target_ums_default_lun())) {
+			char msg[MAX_RSP_SIZE];
+
+			snprintf(msg, sizeof(msg), "ums: rw only allowed for %s",
+				 target_ums_default_lun());
+			fastboot_fail(msg);
 			return;
 		}
 	}
