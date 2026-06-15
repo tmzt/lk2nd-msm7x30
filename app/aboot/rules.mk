@@ -11,6 +11,12 @@ OBJS += \
 	$(LOCAL_DIR)/fastboot.o \
 	$(LOCAL_DIR)/recovery.o
 
+# Read-only USB Mass Storage gadget ('fastboot oem ums'), opt-in per target.
+ifneq ($(filter WITH_LK2ND_UMS=1,$(DEFINES)),)
+OBJS += \
+	$(LOCAL_DIR)/ums.o
+endif
+
 ifeq ($(ABOOT_STANDALONE), 1)
 DEFINES += ABOOT_STANDALONE=1
 OBJS := $(filter-out $(LOCAL_DIR)/recovery.o, $(OBJS))

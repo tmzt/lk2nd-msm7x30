@@ -1,0 +1,536 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * Read-only USB Mass Storage gadget for lk2nd.
+ *
+ * `fastboot oem ums` tears down the fastboot gadget and re-enumerates as a USB
+ * Mass Storage device exposing a fixed set of eMMC partitions (boot/cache/
+ * system) as read-only LUNs, backed by the lib/bio block devices lk2nd already
+ * publishes per partition (wrp0p<index>). Volume-Up tears UMS down and brings
+ * fastboot back. The hsusb UDC is single-gadget, so this is a mode switch, not
+ * a composite device.
+ */
+
+#include <debug.h>
+#include <stdint.h>
+#include <string.h>
+#include <stdlib.h>
+#include <malloc.h>
+#include <printf.h>
+#include <sys/types.h>
+#include <platform.h>
+#include <arch/ops.h>
+#include <arch/defines.h>
+#include <target.h>
+#include <kernel/event.h>
+#include <dev/udc.h>
+#include <lib/bio.h>
+#include <partition_parser.h>
+#include <lk2nd/hw/bdev.h>
+
+#include "fastboot.h"
+
+/* ---- configuration -------------------------------------------------------- */
+static const char *const ums_part_names[] = { "boot", "cache", "system" };
+#define UMS_MAX_LUN	(sizeof(ums_part_names) / sizeof(ums_part_names[0]))
+#define UMS_CHUNK	(64 * 1024)	/* bytes per data-phase transfer */
+#define UMS_POLL_MS	100		/* Vol-Up poll cadence while host idle */
+
+/* ---- USB Mass Storage Bulk-Only Transport --------------------------------- */
+#define CBW_SIGNATURE	0x43425355u	/* "USBC" */
+#define CSW_SIGNATURE	0x53425355u	/* "USBS" */
+#define CBW_LEN		31
+#define CSW_LEN		13
+#define CBW_FLAG_IN	0x80
+
+#define CSW_GOOD	0
+#define CSW_FAILED	1
+
+struct cbw {
+	uint32_t signature;
+	uint32_t tag;
+	uint32_t data_len;
+	uint8_t  flags;
+	uint8_t  lun;
+	uint8_t  cdb_len;
+	uint8_t  cdb[16];
+} __attribute__((packed));
+
+struct csw {
+	uint32_t signature;
+	uint32_t tag;
+	uint32_t residue;
+	uint8_t  status;
+} __attribute__((packed));
+
+/* ---- SCSI (the read-only subset we answer) -------------------------------- */
+#define SCSI_TEST_UNIT_READY	0x00
+#define SCSI_REQUEST_SENSE	0x03
+#define SCSI_INQUIRY		0x12
+#define SCSI_MODE_SENSE6	0x1a
+#define SCSI_PREVENT_ALLOW	0x1e
+#define SCSI_READ_CAPACITY10	0x25
+#define SCSI_READ10		0x28
+#define SCSI_WRITE10		0x2a
+#define SCSI_MODE_SENSE10	0x5a
+
+#define SK_NO_SENSE		0x00
+#define SK_MEDIUM_ERROR		0x03
+#define SK_ILLEGAL_REQUEST	0x05
+#define SK_DATA_PROTECT		0x07
+#define ASC_NO_ADDITIONAL	0x00
+#define ASC_UNRECOVERED_READ	0x11
+#define ASC_INVALID_OPCODE	0x20
+#define ASC_LBA_OUT_OF_RANGE	0x21
+#define ASC_WRITE_PROTECTED	0x27
+
+/* USB Mass Storage class-specific ep0 requests */
+#define MSC_GET_MAX_LUN		0xfe
+#define MSC_BULK_RESET		0xff
+
+/* ---- state ---------------------------------------------------------------- */
+struct ums_lun {
+	bdev_t  *bdev;
+	uint64_t nblocks;
+	uint32_t block_size;
+};
+
+static struct ums_lun ums_luns[UMS_MAX_LUN];
+static unsigned ums_nluns;
+
+static struct udc_endpoint *ums_in, *ums_out;
+static struct udc_endpoint *ums_eps[2];
+static struct udc_request *ums_req;
+static void *ums_buf;			/* single DMA bounce buffer (UMS_CHUNK) */
+static int ums_inited;
+
+static event_t ums_txn;
+static volatile int ums_txn_status;
+static volatile unsigned ums_txn_actual;
+static volatile int ums_txn_done;
+
+static event_t ums_online_evt;
+static volatile int ums_online;
+
+static uint8_t sense_key, sense_asc, sense_ascq;
+
+static void set_sense(uint8_t key, uint8_t asc, uint8_t ascq)
+{
+	sense_key = key;
+	sense_asc = asc;
+	sense_ascq = ascq;
+}
+
+/* ---- bulk transfer helpers (mirror app/aboot/fastboot.c hsusb path) ------- */
+static void ums_complete(struct udc_request *req, unsigned actual, int status)
+{
+	ums_txn_actual = actual;
+	ums_txn_status = status;
+	ums_txn_done = 1;
+	event_signal(&ums_txn, 0);
+}
+
+/* bulk IN (device -> host), blocking. Returns bytes sent or -1. */
+static int ums_send(void *buf, unsigned len)
+{
+	ums_txn_done = 0;
+	arch_clean_invalidate_cache_range((addr_t)buf, ROUNDUP(len, CACHE_LINE));
+	ums_req->buf = (void *)PA((addr_t)buf);
+	ums_req->length = len;
+	ums_req->complete = ums_complete;
+	if (udc_request_queue(ums_in, ums_req))
+		return -1;
+	event_wait(&ums_txn);
+	if (ums_txn_status)
+		return -1;
+	return (int)ums_txn_actual;
+}
+
+/* bulk OUT (host -> device), blocking. Returns bytes received or -1. */
+static int ums_recv(void *buf, unsigned len)
+{
+	ums_txn_done = 0;
+	ums_req->buf = (void *)PA((addr_t)buf);
+	ums_req->length = len;
+	ums_req->complete = ums_complete;
+	if (udc_request_queue(ums_out, ums_req))
+		return -1;
+	event_wait(&ums_txn);
+	if (ums_txn_status)
+		return -1;
+	arch_invalidate_cache_range((addr_t)buf, ROUNDUP(ums_txn_actual, CACHE_LINE));
+	return (int)ums_txn_actual;
+}
+
+/*
+ * Receive the next CBW on bulk OUT, but wake every UMS_POLL_MS to check Vol-Up
+ * so we can exit even while the host is idle. Returns bytes, -1 on error,
+ * -2 if Vol-Up was pressed.
+ */
+static int ums_recv_cbw(void *buf, unsigned len)
+{
+	ums_txn_done = 0;
+	ums_req->buf = (void *)PA((addr_t)buf);
+	ums_req->length = len;
+	ums_req->complete = ums_complete;
+	if (udc_request_queue(ums_out, ums_req))
+		return -1;
+
+	for (;;) {
+		event_wait_timeout(&ums_txn, UMS_POLL_MS);
+		if (ums_txn_done)
+			break;
+		if (target_volume_up()) {
+			/*
+			 * Leave the pending OUT request queued; ums_session()'s
+			 * udc_stop() flushes all endpoints right after. (This
+			 * hsusb driver implements no udc_request_cancel.)
+			 */
+			return -2;
+		}
+	}
+	if (ums_txn_status)
+		return -1;
+	arch_invalidate_cache_range((addr_t)buf, ROUNDUP(ums_txn_actual, CACHE_LINE));
+	return (int)ums_txn_actual;
+}
+
+/* ---- SCSI command responses (built into ums_buf) -------------------------- */
+static unsigned ums_inquiry(unsigned lun, uint8_t *b)
+{
+	const char *label = ums_luns[lun].bdev->label;
+	unsigned n;
+
+	memset(b, 0, 36);
+	b[0] = 0x00;		/* direct-access block device */
+	b[1] = 0x80;		/* RMB: removable */
+	b[2] = 0x04;		/* SPC-2 */
+	b[3] = 0x02;		/* response data format */
+	b[4] = 36 - 5;		/* additional length */
+	memcpy(b + 8, "lk2nd   ", 8);		/* vendor id (8) */
+	memset(b + 16, ' ', 16);		/* product id (16) */
+	if (label) {
+		n = strlen(label);
+		if (n > 16)
+			n = 16;
+		memcpy(b + 16, label, n);
+	}
+	memcpy(b + 32, "0001", 4);		/* revision (4) */
+	return 36;
+}
+
+static unsigned ums_read_capacity(unsigned lun, uint8_t *b)
+{
+	uint32_t last = (uint32_t)(ums_luns[lun].nblocks - 1);
+	uint32_t bs = ums_luns[lun].block_size;
+
+	b[0] = last >> 24; b[1] = last >> 16; b[2] = last >> 8; b[3] = last;
+	b[4] = bs >> 24;   b[5] = bs >> 16;   b[6] = bs >> 8;   b[7] = bs;
+	return 8;
+}
+
+static unsigned ums_mode_sense6(uint8_t *b)
+{
+	memset(b, 0, 4);
+	b[0] = 3;		/* mode data length (remaining) */
+	b[2] = 0x80;		/* device-specific: WP set -> read-only */
+	return 4;
+}
+
+static unsigned ums_mode_sense10(uint8_t *b)
+{
+	memset(b, 0, 8);
+	b[1] = 6;		/* mode data length */
+	b[3] = 0x80;		/* device-specific: WP set */
+	return 8;
+}
+
+static unsigned ums_request_sense(uint8_t *b)
+{
+	memset(b, 0, 18);
+	b[0] = 0x70;		/* current error, fixed format */
+	b[2] = sense_key & 0x0f;
+	b[7] = 10;		/* additional sense length */
+	b[12] = sense_asc;
+	b[13] = sense_ascq;
+	set_sense(SK_NO_SENSE, ASC_NO_ADDITIONAL, 0);	/* clear after report */
+	return 18;
+}
+
+/* Discard a host data-out phase (e.g. a rejected WRITE) so the host can
+ * proceed to read the CSW without an endpoint stall. */
+static void ums_drain(uint32_t len)
+{
+	while (len) {
+		unsigned n = len > UMS_CHUNK ? UMS_CHUNK : len;
+		int r = ums_recv(ums_buf, n);
+		if (r <= 0)
+			break;
+		len -= r;
+	}
+}
+
+static uint8_t ums_read10(unsigned lun, const struct cbw *cbw, uint32_t *residue)
+{
+	const uint8_t *c = cbw->cdb;
+	uint32_t lba = ((uint32_t)c[2] << 24) | ((uint32_t)c[3] << 16) |
+		       ((uint32_t)c[4] << 8) | c[5];
+	uint32_t nblk = ((uint32_t)c[7] << 8) | c[8];
+	uint32_t bs = ums_luns[lun].block_size;
+	uint32_t per = UMS_CHUNK / bs;
+
+	*residue = cbw->data_len;
+
+	if ((uint64_t)lba + nblk > ums_luns[lun].nblocks) {
+		set_sense(SK_ILLEGAL_REQUEST, ASC_LBA_OUT_OF_RANGE, 0);
+		return CSW_FAILED;
+	}
+
+	while (nblk) {
+		uint32_t blks = nblk > per ? per : nblk;
+
+		if (bio_read_block(ums_luns[lun].bdev, ums_buf, lba, blks) < 0) {
+			set_sense(SK_MEDIUM_ERROR, ASC_UNRECOVERED_READ, 0);
+			return CSW_FAILED;
+		}
+		if (ums_send(ums_buf, blks * bs) < 0)
+			return CSW_FAILED;
+
+		*residue -= blks * bs;
+		lba += blks;
+		nblk -= blks;
+	}
+	set_sense(SK_NO_SENSE, ASC_NO_ADDITIONAL, 0);
+	return CSW_GOOD;
+}
+
+/* ---- per-CBW dispatch ----------------------------------------------------- */
+static void ums_handle(const struct cbw *cbw)
+{
+	uint8_t lun = cbw->lun & 0x0f;
+	uint8_t op = cbw->cdb[0];
+	uint8_t status = CSW_GOOD;
+	uint32_t residue = cbw->data_len;
+	unsigned rlen = 0;
+	struct csw *csw;
+
+	if (lun >= ums_nluns) {
+		set_sense(SK_ILLEGAL_REQUEST, ASC_INVALID_OPCODE, 0);
+		status = CSW_FAILED;
+		goto csw;
+	}
+
+	switch (op) {
+	case SCSI_TEST_UNIT_READY:
+	case SCSI_PREVENT_ALLOW:
+		residue = 0;
+		break;
+	case SCSI_INQUIRY:
+		rlen = ums_inquiry(lun, ums_buf);
+		break;
+	case SCSI_READ_CAPACITY10:
+		rlen = ums_read_capacity(lun, ums_buf);
+		break;
+	case SCSI_MODE_SENSE6:
+		rlen = ums_mode_sense6(ums_buf);
+		break;
+	case SCSI_MODE_SENSE10:
+		rlen = ums_mode_sense10(ums_buf);
+		break;
+	case SCSI_REQUEST_SENSE:
+		rlen = ums_request_sense(ums_buf);
+		break;
+	case SCSI_READ10:
+		status = ums_read10(lun, cbw, &residue);
+		goto csw;
+	default:
+		/* unsupported (incl WRITE10): drain any data-out, then fail */
+		if (!(cbw->flags & CBW_FLAG_IN) && cbw->data_len)
+			ums_drain(cbw->data_len);
+		if (op == SCSI_WRITE10)
+			set_sense(SK_DATA_PROTECT, ASC_WRITE_PROTECTED, 0);
+		else
+			set_sense(SK_ILLEGAL_REQUEST, ASC_INVALID_OPCODE, 0);
+		status = CSW_FAILED;
+		goto csw;
+	}
+
+	if (rlen) {
+		unsigned send = rlen < cbw->data_len ? rlen : cbw->data_len;
+
+		if (send && ums_send(ums_buf, send) < 0)
+			status = CSW_FAILED;
+		residue = cbw->data_len - send;
+	}
+
+csw:
+	csw = ums_buf;
+	csw->signature = CSW_SIGNATURE;
+	csw->tag = cbw->tag;
+	csw->residue = residue;
+	csw->status = status;
+	ums_send(ums_buf, CSW_LEN);
+}
+
+/* ---- service loop --------------------------------------------------------- */
+static void ums_run(void)
+{
+	/* Wait for enumeration; Vol-Up can still abort before the host mounts. */
+	while (!ums_online) {
+		event_wait_timeout(&ums_online_evt, UMS_POLL_MS);
+		if (ums_online)
+			break;
+		if (target_volume_up())
+			return;
+	}
+	dprintf(INFO, "ums: online, serving %u LUN(s); Vol-Up to exit\n", ums_nluns);
+
+	for (;;) {
+		struct cbw cbw;
+		int n = ums_recv_cbw(ums_buf, CBW_LEN);
+
+		if (n < 0)		/* -1 error or -2 Vol-Up: return to fastboot */
+			return;
+		if ((unsigned)n < CBW_LEN)
+			continue;
+
+		memcpy(&cbw, ums_buf, sizeof(cbw));	/* parse off the DMA buffer */
+		if (cbw.signature != CBW_SIGNATURE)
+			continue;
+
+		ums_handle(&cbw);
+	}
+}
+
+/* ---- gadget glue ---------------------------------------------------------- */
+static void ums_notify(struct udc_gadget *gadget, unsigned event)
+{
+	(void)gadget;
+	if (event == UDC_EVENT_ONLINE) {
+		ums_online = 1;
+		event_signal(&ums_online_evt, 0);
+	} else if (event == UDC_EVENT_OFFLINE) {
+		ums_online = 0;
+	}
+}
+
+static int ums_setup(struct udc_gadget *gadget, const struct setup_packet *s,
+		     void **data, unsigned *len)
+{
+	static uint8_t maxlun;
+
+	(void)gadget;
+	if ((s->type & 0x60) != 0x20)		/* class-type requests only */
+		return 0;
+
+	switch (s->request) {
+	case MSC_GET_MAX_LUN:
+		maxlun = ums_nluns ? ums_nluns - 1 : 0;
+		*data = &maxlun;
+		*len = 1;
+		return 1;
+	case MSC_BULK_RESET:
+		*len = 0;			/* just ack */
+		return 1;
+	}
+	return 0;
+}
+
+static struct udc_gadget ums_gadget = {
+	.notify		= ums_notify,
+	.ifc_class	= 0x08,			/* Mass Storage */
+	.ifc_subclass	= 0x06,			/* SCSI transparent */
+	.ifc_protocol	= 0x50,			/* Bulk-Only */
+	.ifc_endpoints	= 2,
+	.ifc_string	= "lk2nd-ums",
+	.ept		= ums_eps,
+	.setup		= ums_setup,
+};
+
+static int ums_resources_init(void)
+{
+	if (ums_inited)
+		return 0;
+
+	event_init(&ums_txn, 0, EVENT_FLAG_AUTOUNSIGNAL);
+	event_init(&ums_online_evt, 0, EVENT_FLAG_AUTOUNSIGNAL);
+
+	ums_in = udc_endpoint_alloc(UDC_TYPE_BULK_IN, 512);
+	ums_out = udc_endpoint_alloc(UDC_TYPE_BULK_OUT, 512);
+	ums_req = udc_request_alloc();
+	ums_buf = memalign(CACHE_LINE, ROUNDUP(UMS_CHUNK, CACHE_LINE));
+	if (!ums_in || !ums_out || !ums_req || !ums_buf)
+		return -1;
+
+	ums_eps[0] = ums_in;
+	ums_eps[1] = ums_out;
+	ums_inited = 1;
+	return 0;
+}
+
+static unsigned ums_build_luns(void)
+{
+	char name[32];
+	unsigned i;
+
+	ums_nluns = 0;
+	for (i = 0; i < UMS_MAX_LUN; i++) {
+		int idx = partition_get_index(ums_part_names[i]);
+		bdev_t *bd;
+
+		if (idx < 0)
+			continue;
+		snprintf(name, sizeof(name), "wrp0p%d", idx);
+		bd = bio_open(name);
+		if (!bd) {
+			dprintf(INFO, "ums: %s (%s) has no bdev\n",
+				ums_part_names[i], name);
+			continue;
+		}
+		ums_luns[ums_nluns].bdev = bd;
+		ums_luns[ums_nluns].nblocks = bd->block_count;
+		ums_luns[ums_nluns].block_size = bd->block_size;
+		dprintf(INFO, "ums: LUN%u = %s (%s) %llu x %u\n", ums_nluns,
+			ums_part_names[i], name,
+			(unsigned long long)bd->block_count, bd->block_size);
+		ums_nluns++;
+	}
+	return ums_nluns;
+}
+
+/* fastboot -> UMS -> (Vol-Up) -> fastboot. Single-gadget UDC: a mode switch. */
+static void ums_session(void)
+{
+	ums_online = 0;
+
+	udc_stop();
+	udc_unregister_current_gadget();
+	udc_register_gadget(&ums_gadget);
+	udc_start();
+
+	ums_run();
+
+	dprintf(INFO, "ums: returning to fastboot\n");
+	udc_stop();
+	udc_unregister_current_gadget();
+	fastboot_gadget_restart();
+}
+
+static void cmd_oem_ums(const char *arg, void *data, unsigned sz)
+{
+	(void)arg; (void)data; (void)sz;
+
+	lk2nd_bdev_init();		/* the fastboot path skips lk2nd_boot() */
+
+	if (ums_resources_init()) {
+		fastboot_fail("ums: resource alloc failed");
+		return;
+	}
+	if (!ums_build_luns()) {
+		fastboot_fail("ums: no boot/cache/system partitions");
+		return;
+	}
+
+	fastboot_okay("");		/* ack over the still-up fastboot gadget */
+	ums_session();
+}
+FASTBOOT_REGISTER("oem ums", cmd_oem_ums);
