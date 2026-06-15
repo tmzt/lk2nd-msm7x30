@@ -1659,16 +1659,29 @@ mmc_boot_write_to_card(struct mmc_host *host,
 		}
 	}
 
-	/* Wait for interrupt or poll on PROG_DONE bit of MCI_STATUS register. If
-	   PROG_DONE bit is set to 1 it means that the card finished it programming
-	   and stopped driving DAT0 line to 0 */
-	do {
-		mmc_status = readl(MMC_BOOT_MCI_STATUS);
-		if (mmc_status & MMC_BOOT_MCI_STAT_PROG_DONE) {
-			break;
+	/*
+	 * The msm7x30 SDCC never asserts MCI PROG_DONE (see mmc_boot_switch_cmd),
+	 * so the original poll on the PROG_DONE bit hung forever after a write --
+	 * the card programs but MCI_STATUS never sets bit 23, stalling every write
+	 * (a host-side WRITE then times out and resets the device). Poll the card
+	 * with CMD13 until it leaves the PROG/busy state instead, and return an
+	 * error rather than hang if it never gets back to TRAN.
+	 */
+	{
+		unsigned _to = 5000;	/* ms; well under the host's WRITE timeout */
+		do {
+			mmc_ret = mmc_boot_get_card_status(card, 0, &mmc_status);
+			if (mmc_ret == MMC_BOOT_E_SUCCESS &&
+			    MMC_BOOT_CARD_STATUS(mmc_status) == MMC_BOOT_TRAN_STATE)
+				break;
+			mdelay(1);
+		} while (--_to);
+		if (!_to) {
+			dprintf(CRITICAL, "mmc_write: card stuck busy, status=0x%x\n",
+				mmc_status);
+			return MMC_BOOT_E_TIMEOUT;
 		}
 	}
-	while (1);
 
 #if MMC_BOOT_BAM
 	/* Wait for DML trasaction to end */
