@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: BSD-3-Clause
 /*
- * Read-only USB Mass Storage gadget for lk2nd.
+ * USB Mass Storage gadget for lk2nd.
  *
- * `fastboot oem ums` tears down the fastboot gadget and re-enumerates as a USB
- * Mass Storage device exposing a fixed set of eMMC partitions (boot/cache/
- * system) as read-only LUNs, backed by the lib/bio block devices lk2nd already
- * publishes per partition (wrp0p<index>). Volume-Up tears UMS down and brings
+ * `fastboot oem ums [target [rw]]` tears down the fastboot gadget and
+ * re-enumerates as a USB Mass Storage device exposing one eMMC LUN, backed by
+ * the lib/bio block devices lk2nd publishes per partition (wrp0p<index>) or for
+ * the whole card (wrp0). The target defaults to the persist (cache) partition;
+ * "full" exposes the whole eMMC. The LUN is read-only unless "rw" is given,
+ * which is permitted only for persist. Volume-Up tears UMS down and brings
  * fastboot back. The hsusb UDC is single-gadget, so this is a mode switch, not
  * a composite device.
  */
@@ -79,6 +81,7 @@ struct csw {
 #define SK_ILLEGAL_REQUEST	0x05
 #define SK_DATA_PROTECT		0x07
 #define ASC_NO_ADDITIONAL	0x00
+#define ASC_WRITE_FAULT		0x0c
 #define ASC_UNRECOVERED_READ	0x11
 #define ASC_INVALID_OPCODE	0x20
 #define ASC_LBA_OUT_OF_RANGE	0x21
@@ -93,6 +96,7 @@ struct ums_lun {
 	bdev_t  *bdev;
 	uint64_t nblocks;
 	uint32_t block_size;
+	int      writable;
 };
 
 static struct ums_lun ums_luns[UMS_MAX_LUN];
@@ -255,19 +259,19 @@ static unsigned ums_read_capacity(unsigned lun, uint8_t *b)
 	return 8;
 }
 
-static unsigned ums_mode_sense6(uint8_t *b)
+static unsigned ums_mode_sense6(unsigned lun, uint8_t *b)
 {
 	memset(b, 0, 4);
 	b[0] = 3;		/* mode data length (remaining) */
-	b[2] = 0x80;		/* device-specific: WP set -> read-only */
+	b[2] = ums_luns[lun].writable ? 0x00 : 0x80;	/* device-specific: WP */
 	return 4;
 }
 
-static unsigned ums_mode_sense10(uint8_t *b)
+static unsigned ums_mode_sense10(unsigned lun, uint8_t *b)
 {
 	memset(b, 0, 8);
 	b[1] = 6;		/* mode data length */
-	b[3] = 0x80;		/* device-specific: WP set */
+	b[3] = ums_luns[lun].writable ? 0x00 : 0x80;	/* device-specific: WP */
 	return 8;
 }
 
@@ -330,6 +334,46 @@ static uint8_t ums_read10(unsigned lun, const struct cbw *cbw, uint32_t *residue
 	return CSW_GOOD;
 }
 
+static uint8_t ums_write10(unsigned lun, const struct cbw *cbw, uint32_t *residue)
+{
+	const uint8_t *c = cbw->cdb;
+	uint32_t lba = ((uint32_t)c[2] << 24) | ((uint32_t)c[3] << 16) |
+		       ((uint32_t)c[4] << 8) | c[5];
+	uint32_t nblk = ((uint32_t)c[7] << 8) | c[8];
+	uint32_t bs = ums_luns[lun].block_size;
+	uint32_t per = UMS_CHUNK / bs;
+
+	*residue = cbw->data_len;
+
+	if (!ums_luns[lun].writable) {
+		ums_drain(cbw->data_len);	/* eat the data-out phase, then NAK */
+		set_sense(SK_DATA_PROTECT, ASC_WRITE_PROTECTED, 0);
+		return CSW_FAILED;
+	}
+	if ((uint64_t)lba + nblk > ums_luns[lun].nblocks) {
+		ums_drain(cbw->data_len);
+		set_sense(SK_ILLEGAL_REQUEST, ASC_LBA_OUT_OF_RANGE, 0);
+		return CSW_FAILED;
+	}
+
+	while (nblk) {
+		uint32_t blks = nblk > per ? per : nblk;
+		unsigned want = blks * bs;
+
+		if (ums_recv(ums_buf, want) != (int)want)
+			return CSW_FAILED;
+		if (bio_write_block(ums_luns[lun].bdev, ums_buf, lba, blks) < 0) {
+			set_sense(SK_MEDIUM_ERROR, ASC_WRITE_FAULT, 0);
+			return CSW_FAILED;
+		}
+		*residue -= want;
+		lba += blks;
+		nblk -= blks;
+	}
+	set_sense(SK_NO_SENSE, ASC_NO_ADDITIONAL, 0);
+	return CSW_GOOD;
+}
+
 /* ---- per-CBW dispatch ----------------------------------------------------- */
 static void ums_handle(const struct cbw *cbw)
 {
@@ -358,10 +402,10 @@ static void ums_handle(const struct cbw *cbw)
 		rlen = ums_read_capacity(lun, ums_buf);
 		break;
 	case SCSI_MODE_SENSE6:
-		rlen = ums_mode_sense6(ums_buf);
+		rlen = ums_mode_sense6(lun, ums_buf);
 		break;
 	case SCSI_MODE_SENSE10:
-		rlen = ums_mode_sense10(ums_buf);
+		rlen = ums_mode_sense10(lun, ums_buf);
 		break;
 	case SCSI_REQUEST_SENSE:
 		rlen = ums_request_sense(ums_buf);
@@ -369,14 +413,14 @@ static void ums_handle(const struct cbw *cbw)
 	case SCSI_READ10:
 		status = ums_read10(lun, cbw, &residue);
 		goto csw;
+	case SCSI_WRITE10:
+		status = ums_write10(lun, cbw, &residue);
+		goto csw;
 	default:
-		/* unsupported (incl WRITE10): drain any data-out, then fail */
+		/* unsupported: drain any data-out phase, then fail */
 		if (!(cbw->flags & CBW_FLAG_IN) && cbw->data_len)
 			ums_drain(cbw->data_len);
-		if (op == SCSI_WRITE10)
-			set_sense(SK_DATA_PROTECT, ASC_WRITE_PROTECTED, 0);
-		else
-			set_sense(SK_ILLEGAL_REQUEST, ASC_INVALID_OPCODE, 0);
+		set_sense(SK_ILLEGAL_REQUEST, ASC_INVALID_OPCODE, 0);
 		status = CSW_FAILED;
 		goto csw;
 	}
@@ -501,13 +545,15 @@ static int ums_resources_init(void)
 	return 0;
 }
 
-static void ums_add_lun(bdev_t *bd, const char *what)
+static void ums_add_lun(bdev_t *bd, const char *what, int writable)
 {
 	ums_luns[ums_nluns].bdev = bd;
 	ums_luns[ums_nluns].nblocks = bd->block_count;
 	ums_luns[ums_nluns].block_size = bd->block_size;
-	dprintf(INFO, "ums: LUN%u = %s %llu x %u\n", ums_nluns, what,
-		(unsigned long long)bd->block_count, bd->block_size);
+	ums_luns[ums_nluns].writable = writable;
+	dprintf(INFO, "ums: LUN%u = %s %llu x %u (%s)\n", ums_nluns, what,
+		(unsigned long long)bd->block_count, bd->block_size,
+		writable ? "rw" : "ro");
 	ums_nluns++;
 }
 
@@ -520,10 +566,11 @@ static const char *ums_alias(const char *name)
 }
 
 /*
- * Expose one read-only LUN. "full" exposes the whole eMMC; any other target is
- * a partition name (aliased). Returns the number of LUNs (0 or 1).
+ * Expose one LUN. "full" exposes the whole eMMC (always read-only); any other
+ * target is a partition name (aliased), writable only if want_write is set (the
+ * caller restricts that to persist). Returns the number of LUNs (0 or 1).
  */
-static unsigned ums_build_lun(const char *target)
+static unsigned ums_build_lun(const char *target, int want_write)
 {
 	char name[32];
 	bdev_t *bd;
@@ -534,7 +581,7 @@ static unsigned ums_build_lun(const char *target)
 	if (!strcmp(target, "full")) {
 		bd = bio_open("wrp0");
 		if (bd)
-			ums_add_lun(bd, "wrp0 (whole eMMC)");
+			ums_add_lun(bd, "wrp0 (whole eMMC)", 0);
 		return ums_nluns;
 	}
 
@@ -547,7 +594,7 @@ static unsigned ums_build_lun(const char *target)
 	snprintf(name, sizeof(name), "wrp0p%d", idx);
 	bd = bio_open(name);
 	if (bd)
-		ums_add_lun(bd, target);
+		ums_add_lun(bd, target, want_write);
 	return ums_nluns;
 }
 
@@ -588,16 +635,48 @@ back:
 }
 
 /*
- * fastboot oem ums [target]
- *   (none)  -> persist (the cache partition, default)
- *   full    -> whole eMMC
- *   <name>  -> that partition (cache is aliased to persist)
+ * fastboot oem ums [target [rw]]
+ *   (none)      -> persist (the cache partition), read-only
+ *   full        -> whole eMMC, read-only
+ *   <name>      -> that partition (cache is aliased to persist), read-only
+ *   <name> rw   -> read-write; only permitted for persist
  */
 static void cmd_oem_ums(const char *arg, void *data, unsigned sz)
 {
-	const char *target = (arg && arg[0]) ? arg : UMS_DEFAULT;
+	char target[32];
+	const char *mode = "";
+	int want_write;
 
 	(void)data; (void)sz;
+
+	/* Parse "[target [mode]]"; the target defaults to persist. */
+	if (arg && arg[0]) {
+		unsigned i = 0;
+
+		while (arg[i] && arg[i] != ' ' && i < sizeof(target) - 1) {
+			target[i] = arg[i];
+			i++;
+		}
+		target[i] = '\0';
+		mode = arg + i;
+		while (*mode == ' ')
+			mode++;
+	} else {
+		snprintf(target, sizeof(target), "%s", UMS_DEFAULT);
+	}
+	want_write = !strcmp(mode, "rw");
+
+	/* Writes are restricted to the persist (cache) partition only. */
+	if (want_write) {
+		if (!strcmp(target, "full")) {
+			fastboot_fail("ums: rw not allowed for full");
+			return;
+		}
+		if (strcmp(ums_alias(target), "persist")) {
+			fastboot_fail("ums: rw only allowed for persist");
+			return;
+		}
+	}
 
 	lk2nd_bdev_init();		/* the fastboot path skips lk2nd_boot() */
 
@@ -605,7 +684,7 @@ static void cmd_oem_ums(const char *arg, void *data, unsigned sz)
 		fastboot_fail("ums: resource alloc failed");
 		return;
 	}
-	if (!ums_build_lun(target)) {
+	if (!ums_build_lun(target, want_write)) {
 		fastboot_fail("ums: target not found (try 'full')");
 		return;
 	}
@@ -614,9 +693,10 @@ static void cmd_oem_ums(const char *arg, void *data, unsigned sz)
 		bdev_t *bd = ums_luns[0].bdev;
 		char info[MAX_RSP_SIZE];
 
-		/* Report the resolved mapping (target -> bdev) to the host. */
-		snprintf(info, MAX_RSP_SIZE - 4, "ums: %s -> %s (%llu blocks)",
-			 target, bd->name, (unsigned long long)bd->block_count);
+		/* Report the resolved mapping (target -> bdev, mode) to the host. */
+		snprintf(info, MAX_RSP_SIZE - 4, "ums: %s -> %s (%llu blocks, %s)",
+			 target, bd->name, (unsigned long long)bd->block_count,
+			 ums_luns[0].writable ? "rw" : "ro");
 		dprintf(INFO, "%s\n", info);
 		fastboot_info(info);
 	}

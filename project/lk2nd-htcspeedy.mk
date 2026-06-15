@@ -47,9 +47,10 @@ DEFINES += LK2ND_INIT_REBOOT_TO_FASTBOOT=1
 # and is absent from the table.
 DEFINES += ABOOT_DDR_RANGE_BANK1=1
 
-# Read-only USB Mass Storage: 'fastboot oem ums' re-enumerates as a USB disk
-# exposing boot/cache/system (read-only, bdev-backed); Volume-Up returns to
-# fastboot. Pulls in app/aboot/ums.c.
+# USB Mass Storage: 'fastboot oem ums [target [rw]]' re-enumerates as a USB disk
+# exposing one eMMC partition (default persist) or the whole card ('full'),
+# bdev-backed. Read-only unless 'rw' is given, which is allowed only for the
+# persist partition; Volume-Up returns to fastboot. Pulls in app/aboot/ums.c.
 DEFINES += WITH_LK2ND_UMS=1
 
 include lk2nd/project/lk2nd.mk
