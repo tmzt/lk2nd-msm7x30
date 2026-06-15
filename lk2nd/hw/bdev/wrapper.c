@@ -16,6 +16,14 @@ static ssize_t lk2nd_wrapper_bdev_read_block(struct bdev *bdev, void *buf, bnum_
 	return mmc_read((uint64_t)block * bdev->block_size, buf, count * bdev->block_size);
 }
 
+static ssize_t lk2nd_wrapper_bdev_write_block(struct bdev *bdev, const void *buf, bnum_t block, uint count)
+{
+	/* mmc_write() returns 0 on success; map to the bio contract (bytes / <0). */
+	if (mmc_write((uint64_t)block * bdev->block_size, count * bdev->block_size, (void *)buf))
+		return -1;
+	return (ssize_t)count * bdev->block_size;
+}
+
 static void lk2nd_wrapper_publish_subdevices(bdev_t *bdev)
 {
 	struct partition_entry* entries = partition_get_partition_entries();
@@ -47,6 +55,7 @@ void lk2nd_wrapper_bio_register(void)
 	bio_initialize_bdev(bdev, name, block_size, card_capacity / block_size);
 
 	bdev->read_block = lk2nd_wrapper_bdev_read_block;
+	bdev->write_block = lk2nd_wrapper_bdev_write_block;
 
 	bio_register_device(bdev);
 
