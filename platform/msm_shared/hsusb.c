@@ -642,6 +642,22 @@ static void handle_setup(struct udc_endpoint *ept)
 		}
 	}
 
+	/* Let the gadget handle class/vendor ep0 requests it understands
+	 * (e.g. USB Mass Storage Get Max LUN / Bulk-Only Reset). */
+	if (the_gadget && the_gadget->setup) {
+		void *data = NULL;
+		unsigned len = 0;
+		if (the_gadget->setup(the_gadget, &s, &data, &len)) {
+			if (len > s.length)
+				len = s.length;
+			if (len)
+				setup_tx(data, len);
+			else
+				setup_ack();
+			return;
+		}
+	}
+
 	dprintf(INFO, "STALL %s %d %d %d %d %d\n",
 		reqname(s.request),
 		s.type, s.request, s.value, s.index, s.length);
@@ -827,6 +843,13 @@ int udc_register_gadget(struct udc_gadget *gadget)
 	}
 	the_gadget = gadget;
 	return 0;
+}
+
+/* Clear the current gadget so a different one can be registered. Caller must
+ * have udc_stop()'d first. Used for runtime gadget switching (fastboot<->ums). */
+void udc_unregister_current_gadget(void)
+{
+	the_gadget = NULL;
 }
 
 static void udc_ept_desc_fill(struct udc_endpoint *ept, unsigned char *data)

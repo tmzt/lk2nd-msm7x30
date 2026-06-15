@@ -59,6 +59,8 @@ void udc_endpoint_free(struct udc_endpoint *ept);
 #define UDC_EVENT_ONLINE	1
 #define UDC_EVENT_OFFLINE	2
 
+struct setup_packet;
+
 struct udc_gadget {
 	void (*notify)(struct udc_gadget *gadget, unsigned event);
 	void *context;
@@ -71,6 +73,14 @@ struct udc_gadget {
 	unsigned flags;
 
 	struct udc_endpoint **ept;
+
+	/*
+	 * Optional class/vendor ep0 request handler. Return 1 if handled: set
+	 * *data and *len for an IN reply (or *len = 0 to just ACK). Return 0 to
+	 * fall through to the default STALL.
+	 */
+	int (*setup)(struct udc_gadget *gadget, const struct setup_packet *s,
+		     void **data, unsigned *len);
 };
 
 struct udc_device {
@@ -86,6 +96,9 @@ struct udc_device {
 
 int udc_init(struct udc_device *devinfo);
 int udc_register_gadget(struct udc_gadget *gadget);
+/* Clear the registered gadget so a different one can be registered. The caller
+ * must udc_stop() first; used for runtime gadget switching (e.g. fastboot<->ums). */
+void udc_unregister_current_gadget(void);
 int udc_start(void);
 int udc_stop(void);
 
