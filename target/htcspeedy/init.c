@@ -110,6 +110,77 @@ uint32_t target_volume_down(void)	/* PM8058 GPIO 29, active-low */
 	return !((pm8058_irq_rt_status(27) >> 4) & 1);
 }
 
+/* ---- USB / ULPI bring-up (msm7x30 integrated HS-USB PHY) ------------------
+ *
+ * udc_init() (platform/msm_shared/hsusb.c) resets the USB *controller* and
+ * selects the ULPI PHY (PORTSC PTS) before calling this hook. For bring-up we
+ * deliberately skip the PHY *reset*: HBOOT already powered, clocked and
+ * un-reset the PHY for its own USB fastboot, so the still-running PHY is
+ * reachable over ULPI as-is. All we do here is prove the ULPI viewport link is
+ * alive -- read the PHY vendor/product IDs and round-trip the scratch register.
+ *
+ * Bounded polling (the shared ulpi_read/ulpi_write spin on RUN forever) so a
+ * dead link is reported to the (ramoops) log rather than hanging lk2nd; there
+ * is no UART on this target.
+ */
+#define USB_ULPI_VIEWPORT	(MSM_USB_BASE + 0x0170)
+#define ULPI_VP_RUN		(1 << 30)
+#define ULPI_VP_WRITE		(1 << 29)
+#define ULPI_VP_ADDR(n)		(((n) & 0xff) << 16)
+#define ULPI_VP_DATA(n)		((n) & 0xff)
+#define ULPI_VP_DATA_READ(v)	(((v) >> 8) & 0xff)
+
+static int htcspeedy_ulpi_sync(void)
+{
+	unsigned timeout = 100000;	/* RUN self-clears well under 1us when live */
+
+	while ((readl(USB_ULPI_VIEWPORT) & ULPI_VP_RUN) && --timeout)
+		;
+	return timeout ? 0 : -1;
+}
+
+static int htcspeedy_ulpi_read(unsigned char reg, unsigned char *val)
+{
+	writel(ULPI_VP_RUN | ULPI_VP_ADDR(reg), USB_ULPI_VIEWPORT);
+	if (htcspeedy_ulpi_sync())
+		return -1;
+	*val = ULPI_VP_DATA_READ(readl(USB_ULPI_VIEWPORT));
+	return 0;
+}
+
+static int htcspeedy_ulpi_write(unsigned char reg, unsigned char val)
+{
+	writel(ULPI_VP_RUN | ULPI_VP_WRITE | ULPI_VP_ADDR(reg) | ULPI_VP_DATA(val),
+	       USB_ULPI_VIEWPORT);
+	return htcspeedy_ulpi_sync();
+}
+
+void target_usb_init(void)
+{
+	unsigned char vid_lo = 0, vid_hi = 0, pid_lo = 0, pid_hi = 0;
+	unsigned char debug = 0, scratch = 0;
+	int rc;
+
+	/* PHY vendor/product ID (ULPI regs 0x00..0x03) + Debug/linestate (0x15). */
+	rc  = htcspeedy_ulpi_read(0x00, &vid_lo);
+	rc |= htcspeedy_ulpi_read(0x01, &vid_hi);
+	rc |= htcspeedy_ulpi_read(0x02, &pid_lo);
+	rc |= htcspeedy_ulpi_read(0x03, &pid_hi);
+	if (rc) {
+		dprintf(CRITICAL, "usb: ULPI link DEAD (viewport RUN stuck)\n");
+		return;
+	}
+	htcspeedy_ulpi_read(0x15, &debug);
+	dprintf(INFO, "usb: ULPI PHY vid=%02x%02x pid=%02x%02x debug=0x%02x\n",
+		vid_hi, vid_lo, pid_hi, pid_lo, debug);
+
+	/* Scratch register (0x16) round-trip proves R/W over the link. */
+	htcspeedy_ulpi_write(0x16, 0xa5);
+	htcspeedy_ulpi_read(0x16, &scratch);
+	dprintf(INFO, "usb: ULPI scratch wrote 0xa5 read 0x%02x (%s)\n",
+		scratch, scratch == 0xa5 ? "OK" : "MISMATCH");
+}
+
 /* persistent (ramoops) console; no-op stub in platform/msm_shared/debug.c */
 void lk2nd_console_init(void);
 
