@@ -30,9 +30,14 @@
 #include "fastboot.h"
 
 /* ---- configuration -------------------------------------------------------- */
-static const char *const ums_part_names[] = { "boot", "cache", "system" };
+/*
+ * Partitions exposed as LUNs. On this device lk's MBR name synthesis labels
+ * the cache partition "persist" (same partition number), so target that.
+ */
+static const char *const ums_part_names[] = { "persist" };
 #define UMS_MAX_LUN	(sizeof(ums_part_names) / sizeof(ums_part_names[0]))
-#define UMS_CHUNK	(64 * 1024)	/* bytes per data-phase transfer */
+#define UMS_CHUNK	(64 * 1024)	/* bdev read granularity into ums_buf */
+#define UMS_USB_XFER	(16 * 1024)	/* max bytes per bulk USB request */
 #define UMS_POLL_MS	100		/* Vol-Up poll cadence while host idle */
 
 /* ---- USB Mass Storage Bulk-Only Transport --------------------------------- */
@@ -129,36 +134,62 @@ static void ums_complete(struct udc_request *req, unsigned actual, int status)
 	event_signal(&ums_txn, 0);
 }
 
-/* bulk IN (device -> host), blocking. Returns bytes sent or -1. */
+/*
+ * bulk IN (device -> host), blocking. Chunked at UMS_USB_XFER and looped: this
+ * hsusb controller does not move a large transfer in a single request (it
+ * stops short), so a one-shot queue would truncate the data phase. Returns
+ * bytes sent or -1.
+ */
 static int ums_send(void *buf, unsigned len)
 {
-	ums_txn_done = 0;
+	unsigned char *p = buf;
+	unsigned total = len;
+
 	arch_clean_invalidate_cache_range((addr_t)buf, ROUNDUP(len, CACHE_LINE));
-	ums_req->buf = (void *)PA((addr_t)buf);
-	ums_req->length = len;
-	ums_req->complete = ums_complete;
-	if (udc_request_queue(ums_in, ums_req))
-		return -1;
-	event_wait(&ums_txn);
-	if (ums_txn_status)
-		return -1;
-	return (int)ums_txn_actual;
+	while (len) {
+		unsigned xfer = len > UMS_USB_XFER ? UMS_USB_XFER : len;
+
+		ums_txn_done = 0;
+		ums_req->buf = (void *)PA((addr_t)p);
+		ums_req->length = xfer;
+		ums_req->complete = ums_complete;
+		if (udc_request_queue(ums_in, ums_req))
+			return -1;
+		event_wait(&ums_txn);
+		if (ums_txn_status)
+			return -1;
+		p += xfer;
+		len -= xfer;
+	}
+	return (int)total;
 }
 
-/* bulk OUT (host -> device), blocking. Returns bytes received or -1. */
+/* bulk OUT (host -> device), blocking + chunked. Returns bytes received or -1. */
 static int ums_recv(void *buf, unsigned len)
 {
-	ums_txn_done = 0;
-	ums_req->buf = (void *)PA((addr_t)buf);
-	ums_req->length = len;
-	ums_req->complete = ums_complete;
-	if (udc_request_queue(ums_out, ums_req))
-		return -1;
-	event_wait(&ums_txn);
-	if (ums_txn_status)
-		return -1;
-	arch_invalidate_cache_range((addr_t)buf, ROUNDUP(ums_txn_actual, CACHE_LINE));
-	return (int)ums_txn_actual;
+	unsigned char *p = buf;
+	unsigned got = 0;
+
+	while (len) {
+		unsigned xfer = len > UMS_USB_XFER ? UMS_USB_XFER : len;
+
+		ums_txn_done = 0;
+		ums_req->buf = (void *)PA((addr_t)p);
+		ums_req->length = xfer;
+		ums_req->complete = ums_complete;
+		if (udc_request_queue(ums_out, ums_req))
+			return -1;
+		event_wait(&ums_txn);
+		if (ums_txn_status)
+			return -1;
+		got += ums_txn_actual;
+		p += ums_txn_actual;
+		len -= ums_txn_actual;
+		if (ums_txn_actual != xfer)	/* short OUT: host sent less */
+			break;
+	}
+	arch_invalidate_cache_range((addr_t)buf, ROUNDUP(got, CACHE_LINE));
+	return (int)got;
 }
 
 /*
@@ -474,32 +505,52 @@ static int ums_resources_init(void)
 	return 0;
 }
 
+static void ums_add_lun(bdev_t *bd, const char *what)
+{
+	ums_luns[ums_nluns].bdev = bd;
+	ums_luns[ums_nluns].nblocks = bd->block_count;
+	ums_luns[ums_nluns].block_size = bd->block_size;
+	dprintf(INFO, "ums: LUN%u = %s %llu x %u\n", ums_nluns, what,
+		(unsigned long long)bd->block_count, bd->block_size);
+	ums_nluns++;
+}
+
 static unsigned ums_build_luns(void)
 {
 	char name[32];
 	unsigned i;
+	bdev_t *bd;
 
 	ums_nluns = 0;
 	for (i = 0; i < UMS_MAX_LUN; i++) {
 		int idx = partition_get_index(ums_part_names[i]);
-		bdev_t *bd;
 
-		if (idx < 0)
+		if (idx < 0) {
+			dprintf(INFO, "ums: partition '%s' not found\n",
+				ums_part_names[i]);
 			continue;
+		}
 		snprintf(name, sizeof(name), "wrp0p%d", idx);
 		bd = bio_open(name);
 		if (!bd) {
-			dprintf(INFO, "ums: %s (%s) has no bdev\n",
+			dprintf(INFO, "ums: '%s' (%s) has no bdev\n",
 				ums_part_names[i], name);
 			continue;
 		}
-		ums_luns[ums_nluns].bdev = bd;
-		ums_luns[ums_nluns].nblocks = bd->block_count;
-		ums_luns[ums_nluns].block_size = bd->block_size;
-		dprintf(INFO, "ums: LUN%u = %s (%s) %llu x %u\n", ums_nluns,
-			ums_part_names[i], name,
-			(unsigned long long)bd->block_count, bd->block_size);
-		ums_nluns++;
+		ums_add_lun(bd, ums_part_names[i]);
+	}
+
+	/*
+	 * Fall back to the whole eMMC so 'oem ums' still works for inspection
+	 * when the named partition is absent (this device's MBR name synthesis
+	 * may not produce it). Run 'fastboot oem dump-partitions' for real names.
+	 */
+	if (ums_nluns == 0) {
+		bd = bio_open("wrp0");
+		if (bd) {
+			dprintf(INFO, "ums: named partition absent; exposing whole eMMC\n");
+			ums_add_lun(bd, "wrp0 (whole eMMC)");
+		}
 	}
 	return ums_nluns;
 }
@@ -551,7 +602,7 @@ static void cmd_oem_ums(const char *arg, void *data, unsigned sz)
 		return;
 	}
 	if (!ums_build_luns()) {
-		fastboot_fail("ums: no boot/cache/system partitions");
+		fastboot_fail("ums: no usable block device");
 		return;
 	}
 
