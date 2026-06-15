@@ -5778,17 +5778,7 @@ fastboot:
 	if (target_is_emmc_boot())
 		partition_dump();
 
-	/*
-	 * Bring-up: we're about to enter lk2nd's own USB fastboot mode, which isn't
-	 * working on this target yet. Instead, flush the whole lk log (incl. the
-	 * "boot: scan ..." + file tree and the partition_dump above) to ramoops and
-	 * warm-reboot to (HBOOT) fastboot, so it's readable from Linux
-	 * (/sys/fs/pstore/console-ramoops-0). No-op unless
-	 * LK2ND_INIT_REBOOT_TO_FASTBOOT is defined.
-	 */
-	LK2ND_REBOOT();
-
-	/* initialize and start fastboot */
+	/* initialize and start fastboot (lk2nd's own USB fastboot) */
 #if !VERIFIED_BOOT_2
 	fastboot_init(target_get_scratch_address(), target_get_max_flash_size());
 #else
