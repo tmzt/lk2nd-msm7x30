@@ -1371,6 +1371,19 @@ int check_aboot_addr_range_overlap(uintptr_t start, uint32_t size)
  */
 int check_ddr_addr_range_bound(uintptr_t start, uint32_t size)
 {
+#ifdef ABOOT_IGNORE_DDR_RANGE_CHECK
+	/*
+	 * The SMEM RAM partition table does not describe the usable DDR layout
+	 * on this target: get_ddr_start()/smem_get_ddr_size() both return 0, so
+	 * the range below would reject every address. (Same reason DDR_START is
+	 * hardcoded and target_dev_tree_mem() is a no-op.) Trust the caller, as
+	 * the stock bootloader does; check_aboot_addr_range_overlap() still keeps
+	 * the image clear of lk's own memory.
+	 */
+	(void)start;
+	(void)size;
+	return 0;
+#else
 	uintptr_t ddr_pa_start_addr = PA(get_ddr_start());
 	uint64_t ddr_size = smem_get_ddr_size();
 	uint64_t ddr_pa_end_addr = ddr_pa_start_addr + ddr_size;
@@ -1387,6 +1400,7 @@ int check_ddr_addr_range_bound(uintptr_t start, uint32_t size)
 		return -1;
 	else
 		return 0;
+#endif
 }
 
 BUF_DMA_ALIGN(buf, BOOT_IMG_MAX_PAGE_SIZE); //Equal to max-supported pagesize
