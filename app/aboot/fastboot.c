@@ -782,6 +782,17 @@ void fastboot_stop(void)
  * fastboot endpoints/request allocated in fastboot_init() are reused. */
 void fastboot_gadget_restart(void)
 {
+	/*
+	 * Full re-init: a runtime gadget switch went through udc_stop(), which
+	 * resets the controller, so re-configure it and reallocate the bulk
+	 * endpoints (udc_init() reallocates the endpoint queue-head array). The
+	 * command thread, registered commands, events and request persist.
+	 */
+	usb_if.udc_init(&surf_udc_device);
+	in = usb_if.udc_endpoint_alloc(UDC_TYPE_BULK_IN, 512);
+	out = usb_if.udc_endpoint_alloc(UDC_TYPE_BULK_OUT, 512);
+	fastboot_endpoints[0] = in;
+	fastboot_endpoints[1] = out;
 	usb_if.udc_register_gadget(&fastboot_gadget);
 	usb_if.udc_start();
 }

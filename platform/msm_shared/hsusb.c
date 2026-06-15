@@ -692,6 +692,18 @@ int udc_init(struct udc_device *dev)
 {
 	DBG("udc_init():\n");
 
+	/*
+	 * Reset per-init state so udc_init() can run again after udc_stop()
+	 * (used to switch the active gadget at runtime, e.g. fastboot<->ums).
+	 * udc_stop() resets the controller, so a full re-init is required, and
+	 * the endpoint queue-head array is reallocated below -- previously
+	 * allocated endpoints/descriptors are orphaned, their numbers reused.
+	 */
+	ept_alloc_table = EPT_TX(0) | EPT_RX(0);
+	ept_list = NULL;
+	desc_list = NULL;
+	next_string_id = 1;
+
 	hsusb_clock_init();
 
 	/* RESET */

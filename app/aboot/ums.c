@@ -446,6 +446,18 @@ static struct udc_gadget ums_gadget = {
 	.setup		= ums_setup,
 };
 
+static struct udc_device ums_udc_device = {
+	.vendor_id	= 0x18d1,
+	.product_id	= 0x4ee7,
+	.version_id	= 0x0100,
+	.manufacturer	= "lk2nd",
+	.product	= "lk2nd UMS",
+	.serialno	= "lk2nd",
+};
+
+/* Once-only resources independent of the controller (events + DMA buffer).
+ * Endpoints and the request are (re)allocated per session after udc_init(),
+ * because udc_stop()+udc_init() reset the controller and its queue heads. */
 static int ums_resources_init(void)
 {
 	if (ums_inited)
@@ -454,15 +466,10 @@ static int ums_resources_init(void)
 	event_init(&ums_txn, 0, EVENT_FLAG_AUTOUNSIGNAL);
 	event_init(&ums_online_evt, 0, EVENT_FLAG_AUTOUNSIGNAL);
 
-	ums_in = udc_endpoint_alloc(UDC_TYPE_BULK_IN, 512);
-	ums_out = udc_endpoint_alloc(UDC_TYPE_BULK_OUT, 512);
-	ums_req = udc_request_alloc();
 	ums_buf = memalign(CACHE_LINE, ROUNDUP(UMS_CHUNK, CACHE_LINE));
-	if (!ums_in || !ums_out || !ums_req || !ums_buf)
+	if (!ums_buf)
 		return -1;
 
-	ums_eps[0] = ums_in;
-	ums_eps[1] = ums_out;
 	ums_inited = 1;
 	return 0;
 }
@@ -502,13 +509,31 @@ static void ums_session(void)
 {
 	ums_online = 0;
 
+	/*
+	 * fastboot -> UMS. udc_stop() resets the controller, so a full
+	 * udc_init() is required to bring it back into device mode; that also
+	 * reallocates the endpoint queue heads, so allocate the UMS bulk
+	 * endpoints and request fresh afterwards.
+	 */
 	udc_stop();
 	udc_unregister_current_gadget();
+	udc_init(&ums_udc_device);
+	ums_in = udc_endpoint_alloc(UDC_TYPE_BULK_IN, 512);
+	ums_out = udc_endpoint_alloc(UDC_TYPE_BULK_OUT, 512);
+	ums_req = udc_request_alloc();
+	if (!ums_in || !ums_out || !ums_req) {
+		dprintf(CRITICAL, "ums: endpoint/request alloc failed\n");
+		goto back;
+	}
+	ums_eps[0] = ums_in;
+	ums_eps[1] = ums_out;
 	udc_register_gadget(&ums_gadget);
 	udc_start();
 
 	ums_run();
 
+back:
+	/* UMS -> fastboot: reset + re-init again; fastboot re-allocates its own. */
 	dprintf(INFO, "ums: returning to fastboot\n");
 	udc_stop();
 	udc_unregister_current_gadget();
