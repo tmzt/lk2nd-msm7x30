@@ -127,6 +127,12 @@ const char *target_ums_filter(const char *name)
 	return name;
 }
 
+/* Only the cache ("persist") partition is safe to expose read-write. */
+bool target_ums_allow_rw(const char *partname)
+{
+	return !strcmp(partname, "persist");
+}
+
 /* ---- USB / ULPI bring-up (msm7x30 integrated HS-USB PHY) ------------------
  *
  * udc_init() (platform/msm_shared/hsusb.c) resets the USB *controller* and

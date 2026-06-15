@@ -176,6 +176,12 @@ __WEAK const char *target_ums_filter(const char *name)
 	return name;
 }
 
+/* Read-only unless a target explicitly opts a partition in. */
+__WEAK bool target_ums_allow_rw(const char *partname)
+{
+	return false;
+}
+
 /* Default target does not support continuous splash screen feature. */
 __WEAK int target_cont_splash_screen(void)
 {

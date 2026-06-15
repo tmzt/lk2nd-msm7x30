@@ -8,9 +8,9 @@
  * the whole card (wrp0). The target defaults to target_ums_default_lun() and
  * user-facing names are mapped through target_ums_filter() (per-target policy);
  * "full" exposes the whole eMMC. The LUN is read-only unless "rw" is given,
- * which is permitted only for the default LUN. Volume-Up tears UMS down and
- * brings fastboot back. The hsusb UDC is single-gadget, so this is a mode
- * switch, not a composite device.
+ * which target_ums_allow_rw() must permit. Volume-Up tears UMS down and brings
+ * fastboot back. The hsusb UDC is single-gadget, so this is a mode switch, not
+ * a composite device.
  */
 
 #include <debug.h>
@@ -693,7 +693,7 @@ back:
  *   (none)      -> target_ums_default_lun(), read-only
  *   full        -> whole eMMC, read-only
  *   <name>      -> that partition (mapped via target_ums_filter()), read-only
- *   <name> rw   -> read-write; only permitted for the default LUN
+ *   <name> rw   -> read-write; only where target_ums_allow_rw() permits
  */
 static void cmd_oem_ums(const char *arg, void *data, unsigned sz)
 {
@@ -720,18 +720,17 @@ static void cmd_oem_ums(const char *arg, void *data, unsigned sz)
 	}
 	want_write = !strcmp(mode, "rw");
 
-	/* Writes are restricted to the target's default LUN (the safe scratch
-	 * partition); "full" and every other partition stay read-only. */
+	/* Writes are allowed only where the target marks the partition writable;
+	 * "full" (the whole eMMC) is always read-only. */
 	if (want_write) {
 		if (!strcmp(target, "full")) {
 			fastboot_fail("ums: rw not allowed for full");
 			return;
 		}
-		if (strcmp(target_ums_filter(target), target_ums_default_lun())) {
+		if (!target_ums_allow_rw(target_ums_filter(target))) {
 			char msg[MAX_RSP_SIZE];
 
-			snprintf(msg, sizeof(msg), "ums: rw only allowed for %s",
-				 target_ums_default_lun());
+			snprintf(msg, sizeof(msg), "ums: rw not allowed for %s", target);
 			fastboot_fail(msg);
 			return;
 		}
