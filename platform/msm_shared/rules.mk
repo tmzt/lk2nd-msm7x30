@@ -340,6 +340,7 @@ ifeq ($(PLATFORM),msm7x30)
 			$(LOCAL_DIR)/proc_comm.o \
 			$(LOCAL_DIR)/lcdc.o \
 			$(LOCAL_DIR)/mddi.o \
+			$(LOCAL_DIR)/mdp4_mddi.o \
 			$(LOCAL_DIR)/certificate.o \
 			$(LOCAL_DIR)/image_verify.o \
 			$(LOCAL_DIR)/timer.o
