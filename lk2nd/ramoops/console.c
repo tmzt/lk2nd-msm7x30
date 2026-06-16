@@ -114,47 +114,4 @@ void lk2nd_console_putc(char c)
 		prb->size++;
 }
 
-/* Write the whole lk debug log as one pram_buf record at `base`, linearising the
- * circular log via log_copy(); `cap` bounds the usable data bytes. */
-static void ramoops_write_log(uintptr_t base, uint32_t cap)
-{
-	volatile struct pram_buf *p = (volatile struct pram_buf *)base;
-	uint32_t n = log_copy((void *)(base + sizeof(struct pram_buf)));
-
-	if (n > cap)
-		n = cap;
-	p->sig  = PERSISTENT_RAM_SIG;
-	p->size = n;
-	p->offt = n;
-}
-
-/*
- * Commit the Linux console zone before a (warm) reboot so the log survives and is
- * readable from Linux: on the next boot ramoops sees the "DBGC" sig at
- * RAMOOPS_CONSOLE_ZONE_BASE (0x2FC1E000), copies it to the old log, and exposes
- * it as /sys/fs/pstore/console-ramoops-0. Raw fallback without pstore:
- * `memcat 0x2FC1E00C` (zone base + sizeof(struct pram_buf)).
- *
- * With the live mirror up, the zone already holds the full rolling log with a
- * valid header + per-char size, so we just need a barrier. We only fall back to a
- * one-shot log_copy() flush when the mirror never came up (e.g. an early hang
- * before lk2nd_console_init()) -- otherwise that flush would clobber the richer
- * live ring with just lk's last 32 KB.
- *
- * Either way, do NOT write the region base (0x2FC00000): that is the *dump* zone,
- * which Linux re-frames into 4 KB records and zaps on boot, destroying any
- * continuous log written there (the "repeated DBGC + zeros" we used to see).
- */
-void lk2nd_ramoops_dump_log(void)
-{
-	if (!console_ready)
-		ramoops_write_log(RAMOOPS_CONSOLE_ZONE_BASE,
-				  RAMOOPS_CONSOLE_ZONE_SIZE - sizeof(struct pram_buf));
-
-	/* DRAM is mapped write-through, so the log + headers are already in DRAM;
-	 * the dsb just drains the write buffer before the reset that follows --
-	 * Linux reads DRAM after the warm reboot. */
-	__asm__ volatile("dsb" ::: "memory");
-}
-
 #endif /* LK2ND_RAMOOPS_CONSOLE_BASE */
