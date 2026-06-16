@@ -34,7 +34,6 @@
 #include <target.h>
 
 #include <platform/iomap.h>
-#include <lk2nd_bisect.h>
 #define ACPU_CLK           0	/* Applications processor clock */
 #define ADM_CLK            1	/* Applications data mover clock */
 #define ADSP_CLK           2	/* ADSP clock */
@@ -172,11 +171,12 @@ int msm_proc_comm(unsigned cmd, unsigned *data1, unsigned *data2)
 	 * uncached, so plain reads/writes go straight to DRAM -- no cache
 	 * maintenance is needed here.
 	 */
-	/* bring-up: time the spins out so a command the modem never answers reboots
-	 * (dumping the full lk log to ramoops) instead of wedging forever. */
+	/* Bound the spins so a command the modem never answers gives up instead of
+	 * wedging forever. */
 	{ unsigned _to = 0;
 	  while (readl(MDM_STATUS) != PCOM_READY)
-		if (++_to > 0x4000000u) { LK2ND_MARKX("proc_comm STUCK(ready) cmd=0x", cmd); LK2ND_BUZZ_AND_REBOOT(); }
+		if (++_to > 0x4000000u)
+			break;
 	}
 
 	if (data1)
@@ -193,7 +193,8 @@ int msm_proc_comm(unsigned cmd, unsigned *data1, unsigned *data2)
 	notify_other_proc_comm();
 	{ unsigned _to = 0;
 	  while (readl(APP_COMMAND) != PCOM_CMD_DONE)
-		if (++_to > 0x4000000u) { LK2ND_MARKX("pc STUCK done cmd=0x", cmd); LK2ND_BUZZ_AND_REBOOT(); }
+		if (++_to > 0x4000000u)
+			break;
 	}
 
 	status = readl(APP_STATUS);

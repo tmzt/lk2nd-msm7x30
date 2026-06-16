@@ -31,7 +31,6 @@
  */
 
 #include <debug.h>
-#include <lk2nd_bisect.h>
 #include <dev/keys.h>
 #include <dev/gpio.h>
 #include <dev/ssbi.h>
@@ -388,12 +387,10 @@ void target_init(void)
 	int i;
 
 	dprintf(INFO, "target_init()\n");
-	LK2ND_MARK("ti0: target_init entry");
 
 	/* Bring up the persistent (ramoops) console now that the MMU is up, so
 	 * the boot log survives a warm reboot and can be read from Linux. */
 	lk2nd_console_init();
-	LK2ND_MARK("ti1: console_init done");
 
 #if TARGET_USES_RSPIN_LOCK
 	if(remote_spinlock_init(&rlock))
@@ -411,33 +408,24 @@ void target_init(void)
 	dprintf(SPEW, "Diplay initialized\n");
 	display_image_on_screen();
 #endif
-	LK2ND_MARK("ti2: console/display done");
 
 	if (target_is_emmc_boot()) {
 		/* Must wait for modem-up before we can intialize MMC.
 		 */
 		while (readl(MSM_SHARED_BASE + 0x14) != 1) ;
-		LK2ND_MARK("ti3: modem-up ready");
 
-#ifdef LK2ND_INIT_REBOOT_TO_FASTBOOT
 		/* Bring up the PMIC rails Linux tags regulator-always-on (dtb:
 		 * gp10 id 35, wlan-1v8 id 15, vmmc-ip id 18) using the same
 		 * PCOM_VREG_SWITCH RPC the mainline pcom-vreg driver makes. gp10 is
-		 * the likely supply for the PM8058 LED string, so without it the
-		 * handoff beacon LED has no rail (HBOOT only powers the vibrator's).
-		 * Just switch them on -- leave the LDO voltage at its default;
-		 * LED brightness is set by the LED register's bits, not the rail.
-		 * Harmless -- these are always-on under Linux anyway. */
+		 * the general-purpose LDO (LED/SD). Harmless -- these are always-on
+		 * under Linux anyway. */
 		vreg_enable(35);		/* gp10: general-purpose LDO (LED/SD) */
 		vreg_enable(15);		/* wlan-1v8 */
 		vreg_enable(18);		/* vmmc-ip (modem-owned) */
-		LK2ND_MARK("ti3a: always-on vregs enabled");
-#endif
 
 		/* Mux the SDCC2 eMMC pads (esp. DAT0-3) before touching the
 		 * controller -- needs the modem up (proc_comm TLMM RPC). */
 		htcspeedy_sdc2_gpio_config();
-		LK2ND_MARK("ti3b: sdc2 pins muxed");
 
 		/* Internal eMMC is on SDCC2 (slot 2, 0xA0500000), 4-bit, PIO --
 		 * matches Linux qcom-msm7630-htc-speedy.dts. */
@@ -452,7 +440,6 @@ void target_init(void)
 				ASSERT(0);
 			}
 		}
-		LK2ND_MARK("ti4: mmc_boot_main returned");
 		return;
 	}
 

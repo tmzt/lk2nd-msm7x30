@@ -32,7 +32,6 @@
 
 #include <app.h>
 #include <debug.h>
-#include <lk2nd_bisect.h>
 #include <arch/arm.h>
 #include <string.h>
 #include <stdlib.h>
@@ -91,16 +90,6 @@
 #include "mmc.h"
 #include "devinfo.h"
 #include "board.h"
-#include "msm7x30-beacon.h"
-
-/*
- * lk2nd handoff beacon delay: match the kernel head-msm7x30-beacon.h LED macro
- * exactly -- 0x3000000 (~500 ms per ON/OFF at the I-cache-off pre-cache rate),
- * three slow pulses. The macro disables I-cache (SETUP) before the loops and
- * restores SCTLR (RESTORE) after, identical to the kernel, so the timing is
- * the same proven-visible 500 ms the stext beacon uses.
- */
-#define LK2ND_BEACON_DELAY 0x3000000
 #include "scm.h"
 #include "mdtp.h"
 #include "secapp_loader.h"
@@ -1319,23 +1308,6 @@ tags_done:
 	arch_disable_mmu();
 #endif
 	bs_set_timestamp(BS_KERNEL_ENTRY);
-
-	/*
-	 * Last thing lk2nd does before handing off: the same gp10-enable + LED
-	 * button-backlight flash the kernel runs at stext, but at half delay.
-	 * MMU + caches are already off here, so MMIO is physical and the loops
-	 * run slow exactly like the kernel's pre-MMU context. If you see lk2nd's
-	 * 3 fast flashes and then the kernel's 3 slower ones, the jump worked.
-	 */
-	MSM7X30_BEACON(LK2ND_BEACON_DELAY);
-
-	/* Handoff confirmed (dtb-magic OK, zImage valid, cmdline+initrd folded into
-	 * the dtb, all staged in bank 1) -- jump for real. The post-beacon
-	 * LK2ND_REBOOT() is commented out so lk2nd ENTERS the kernel instead of
-	 * returning to fastboot; re-enable it to go back to capture-and-verify mode.
-	 * No software-watchdog net past enter_critical_section, but the live ramoops
-	 * mirror still holds the handoff diagnostic if the jump hangs. */
-	/* LK2ND_REBOOT(); */
 
 	if (IS_ARM64(kptr))
 		/* Jump to a 64bit kernel */
@@ -5702,7 +5674,6 @@ void aboot_init(const struct app_descriptor *app)
 	int boot_err_type = 0;
 	int boot_slot = INVALID;
 
-	LK2ND_MARK("a0: aboot_init entry");
 
 	/* Initialise wdog to catch early lk crashes */
 #if WDOG_SUPPORT
@@ -5723,7 +5694,6 @@ void aboot_init(const struct app_descriptor *app)
 		page_mask = page_size - 1;
 	}
 	ASSERT((MEMBASE + MEMSIZE) > MEMBASE);
-	LK2ND_MARK("a1: page_size done");
 
 #if !ABOOT_STANDALONE
 	read_device_info(&device);
@@ -5731,7 +5701,6 @@ void aboot_init(const struct app_descriptor *app)
 #else
 	device.is_unlocked = true;
 #endif
-	LK2ND_MARK("a2: read_device_info done");
 
 	/* Detect multi-slot support */
 	if (partition_multislot_is_supported())
@@ -5753,7 +5722,6 @@ void aboot_init(const struct app_descriptor *app)
 #if WITH_LK2ND
 	lk2nd_init();
 #endif
-	LK2ND_MARK("a3: lk2nd_init done");
 
 	/* Display splash screen if enabled */
 #if DISPLAY_SPLASH_SCREEN
@@ -5865,9 +5833,9 @@ void aboot_init(const struct app_descriptor *app)
 #endif
 
 normal_boot:
-#ifdef LK2ND_INIT_REBOOT_TO_FASTBOOT
+#ifdef ENABLE_FASTBOOT_KEY
 	/*
-	 * Bring-up boot selector: hold Volume-Up -> enter lk2nd's own USB fastboot;
+	 * Boot selector: hold Volume-Up -> enter lk2nd's own USB fastboot;
 	 * otherwise take the default extlinux path. check_reboot_mode() and the
 	 * (uninit) keypad are unreliable here -- a stale FASTBOOT_MODE restart
 	 * reason and keypad junk would otherwise force fastboot every boot -- so
@@ -5875,17 +5843,12 @@ normal_boot:
 	 */
 	boot_into_fastboot = target_volume_up();
 	boot_into_recovery = 0;
-	dprintf(CRITICAL, "a4: boot path = %s (volup=%d)\n",
-		boot_into_fastboot ? "fastboot" : "extlinux", boot_into_fastboot);
 #endif
 	if (!boot_into_fastboot)
 	{
 #if WITH_LK2ND_BOOT
 		if (!boot_into_recovery)
 			lk2nd_boot();
-#endif
-#ifdef LK2ND_INIT_REBOOT_TO_FASTBOOT
-		dprintf(CRITICAL, "a4b: lk2nd_boot returned (no extlinux) -> boot partition\n");
 #endif
 
 		if (target_is_emmc_boot())
@@ -5963,9 +5926,6 @@ fastboot:
 	if (target_is_emmc_boot())
 		partition_dump();
 
-#ifdef LK2ND_INIT_REBOOT_TO_FASTBOOT
-	dprintf(CRITICAL, "a5: entering lk2nd USB fastboot\n");
-#endif
 	/* initialize and start fastboot (lk2nd's own USB fastboot) */
 #if !VERIFIED_BOOT_2
 	fastboot_init(target_get_scratch_address(), target_get_max_flash_size());

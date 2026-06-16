@@ -24,18 +24,15 @@ DEFINES += DEVICE_TREE=1
 # progress; build display-off for now.
 ENABLE_DISPLAY := 0
 
-# Bring-up debugging without a display:
-#  - mirror the boot log into a Linux-readable ramoops/pstore "console" region
-#    that survives a warm reboot (set your Linux ramoops "reg" to match, with
-#    ecc-size=0). Adjust BASE/SIZE to a reserved region on your device.
-#  - reboot back to HBOOT fastboot at the end of init so we can re-flash without
-#    pulling the battery (and confirm init ran).
+# Mirror the boot log into a Linux-readable ramoops/pstore "console" region that
+# survives a warm reboot (set your Linux ramoops "reg" to match, with
+# ecc-size=0). Adjust BASE/SIZE to a reserved region on your device.
 DEFINES += LK2ND_RAMOOPS_CONSOLE_BASE=0x2FC00000
 DEFINES += LK2ND_RAMOOPS_CONSOLE_SIZE=0x40000
-# Reboot-to-fastboot + bring-up instrumentation. On: lk2nd fires the handoff
-# beacon then reboots to fastboot (instead of jumping), so a non-booting
-# handoff is recoverable and the ramoops log is captured.
-DEFINES += LK2ND_INIT_REBOOT_TO_FASTBOOT=1
+# Enter lk2nd's own USB fastboot when Volume-Up is held at boot (read via the
+# target_volume_up() PM8058 hook, since check_reboot_mode()/keypad are
+# unreliable here). Without it, boot always takes the extlinux path.
+DEFINES += ENABLE_FASTBOOT_KEY=1
 
 # get_ddr_start()/smem_get_ddr_size() are unusable on this msm7x30. Its SMEM RAM
 # table tags entries with type != SYS_MEMORY, so is_ddr() matches none and both

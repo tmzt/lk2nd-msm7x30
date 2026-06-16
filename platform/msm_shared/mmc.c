@@ -32,7 +32,6 @@
 #include <reg.h>
 #include "mmc.h"
 #include <partition_parser.h>
-#include <lk2nd_bisect.h>
 #include <platform/clock.h>
 #include <platform/iomap.h>
 #include <platform/timer.h>
@@ -1248,7 +1247,6 @@ mmc_boot_switch_cmd(struct mmc_card *card,
 			    MMC_BOOT_CARD_STATUS(mmc_status) == MMC_BOOT_TRAN_STATE)
 				break;
 			if (++_to > 0x800u) {
-				LK2ND_MARKX("switch: CMD13 busy timeout, status=0x", mmc_status);
 				break;
 			}
 		} while (1);
@@ -1706,7 +1704,6 @@ mmc_boot_adjust_interface_speed(struct mmc_host *host,
 {
 	unsigned int mmc_ret = MMC_BOOT_E_SUCCESS;
 
-	LK2ND_MARK("ais0: HS_TIMING switch (CMD6)...");
 	/* Setting HS_TIMING in EXT_CSD (CMD6) */
 	mmc_ret = mmc_boot_switch_cmd(card, MMC_BOOT_ACCESS_WRITE,
 				      MMC_BOOT_EXT_CMMC_HS_TIMING, 1);
@@ -1716,12 +1713,10 @@ mmc_boot_adjust_interface_speed(struct mmc_host *host,
 		return mmc_ret;
 	}
 
-	LK2ND_MARK("ais1: switch done; clock_config 50MHz...");
 	clock_config_mmc(mmc_slot, MMC_CLK_50MHZ);
 
 	host->mclk_rate = MMC_CLK_50MHZ;
 
-	LK2ND_MARK("ais2: 50MHz clock done");
 	return MMC_BOOT_E_SUCCESS;
 }
 
@@ -2448,7 +2443,6 @@ unsigned int mmc_boot_main(unsigned char slot, unsigned int base)
 
 	mmc_slot = slot;
 	mmc_boot_mci_base = base;
-	LK2ND_MARKX("m0 mmc entry slot=0x", slot);
 
 	/* Get the capabilities for the host/target */
 	target_mmc_caps(&mmc_host);
@@ -2460,13 +2454,11 @@ unsigned int mmc_boot_main(unsigned char slot, unsigned int base)
 		dprintf(CRITICAL, "MMC Boot: Error Initializing MMC Card!!!\n");
 		return MMC_BOOT_E_FAILURE;
 	}
-	LK2ND_MARKX("m1 host init done slot=0x", slot);
 
 #if MMC_BOOT_BAM
 
 	mmc_ret = mmc_bam_init(mmc_sdc_bam_base[slot - 1]);
 	dml_base = mmc_sdc_dml_base[slot - 1];
-	LK2ND_MARKX("m2 bam init done slot=0x", slot);
 #endif
 
 	/* Initialize and identify cards connected to host */
@@ -2476,13 +2468,11 @@ unsigned int mmc_boot_main(unsigned char slot, unsigned int base)
 			"MMC Boot: Failed detecting MMC/SDC @ slot%d\n", slot);
 		return MMC_BOOT_E_FAILURE;
 	}
-	LK2ND_MARKX("m3 identify done slot=0x", slot);
 
 	mmc_display_csd();
 	mmc_display_ext_csd();
 
 	mmc_ret = partition_read_table();
-	LK2ND_MARKX("m4 ptable done slot=0x", slot);
 	return mmc_ret;
 }
 

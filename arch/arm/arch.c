@@ -27,7 +27,6 @@
 #include <arch/arm/mmu.h>
 #include <arch/defines.h>
 #include <platform.h>
-#include <lk2nd_bisect.h>
 
 /* VBAR is an ARMv7 feature (not A8-specific), so gate on the ISA. */
 #if ARM_ISA_ARMV7
@@ -54,12 +53,10 @@ void arch_early_init(void)
 #if ARM_WITH_MMU
 	arm_mmu_init();
 
-	LK2ND_MARK("a1: arm_mmu_init returned");
 #endif
 
 	/* turn the cache back on */
 	arch_enable_cache(UCACHE);
-	LK2ND_MARK("a2: cache enabled");
 
 #if ARM_WITH_NEON
 	/* enable cp10 and cp11 */
