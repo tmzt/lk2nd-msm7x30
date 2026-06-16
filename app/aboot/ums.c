@@ -495,8 +495,8 @@ static void ums_run(void)
 	{
 		const char *nm = ums_luns[0].bdev->label;
 
-		display_ums_screen(nm ? nm : ums_luns[0].bdev->name,
-				   ums_luns[0].writable);
+		menu_show_disk(nm ? nm : ums_luns[0].bdev->name,
+			       ums_luns[0].writable);
 	}
 #endif
 
@@ -727,6 +727,9 @@ static void ums_session(void)
 
 back:
 	ums_session_active = 0;
+#if WITH_LK2ND_DEVICE_MENU
+	menu_hide_disk();		/* pop the "Disk mode" screen */
+#endif
 	/* UMS -> fastboot: reset + re-init again; fastboot re-allocates its own. */
 	dprintf(INFO, "ums: returning to fastboot\n");
 	udc_stop();

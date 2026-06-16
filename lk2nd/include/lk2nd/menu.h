@@ -12,10 +12,13 @@
 void display_current_screen(void);
 
 /*
- * Full-screen status shown while a USB Mass Storage disk is exported:
- *   "USB DISK MOUNTED -- <name> (<ro/rw>)" and how to return to fastboot.
+ * Push/pop the "Disk mode" screen shown while a USB Mass Storage disk is
+ * exported ("USB DISK MOUNTED -- <name> (<ro/rw>)"). UMS calls menu_show_disk()
+ * when the disk mounts and menu_hide_disk() when it returns to fastboot; the
+ * menu thread renders it and the existing UMS exit-key watcher tears it down.
  * Provided by the lk2nd menu module (lk2nd/device/menu).
  */
-void display_ums_screen(const char *name, bool rw);
+void menu_show_disk(const char *name, bool rw);
+void menu_hide_disk(void);
 
 #endif /* LK2ND_MENU_H */

@@ -503,29 +503,83 @@ void display_default_image_on_screen(void)
 	fbcon_flush();
 }
 
-void display_ums_screen(const char *name, bool rw)
+/* ---- "Disk mode": the USB Mass Storage screen ---- */
+static const char *disk_name;
+static bool disk_rw;
+
+static void disk_screen_render(void)
 {
 	struct fbcon_config *fb = fbcon_display();
 	const char *key = lk2nd_dev.menu_keys.select ? lk2nd_dev.menu_keys.select
 						     : "Power key";
-	int y, incr;
+	int y, incr, old_scale;
 
 	if (!fb)
 		return;
 
 	scale_factor = max(1U, min(fb->width, fb->height) / (FONT_WIDTH * MIN_LINE));
+	old_scale = scale_factor;
 	incr = FONT_HEIGHT * scale_factor;
-	y = fb->height / 2 - 2 * incr;
+	y = incr * 2;
 
 	fbcon_clear();
 
+	scale_factor += 1;
+	incr = FONT_HEIGHT * scale_factor;
+	fbcon_puts_ln(WHITE, y, incr, true, xstr(BOARD));
+
+	scale_factor = old_scale;
+	incr = FONT_HEIGHT * scale_factor;
+	if (lk2nd_dev.model)
+		fbcon_puts_ln(SILVER, y, incr, true, lk2nd_dev.model);
+
+	fbcon_puts_ln(RED, y, incr, true, menu_current_mode());	/* "Disk mode" */
+	y += incr;
+
 	/* rw is the riskier mode (whole partition writable) -- flag it. */
-	fbcon_printf_ln(rw ? ORANGE : WHITE, y, incr, true,
+	fbcon_printf_ln(disk_rw ? ORANGE : WHITE, y, incr, true,
 			"USB DISK MOUNTED -- %s (%s)",
-			name ? name : "disk", rw ? "rw" : "ro");
+			disk_name ? disk_name : "disk", disk_rw ? "rw" : "ro");
 	y += incr;
 	fbcon_printf_ln(SILVER, y, incr, true,
 			"Press %s to return to fastboot", key);
 
 	fbcon_flush();
+}
+
+/*
+ * The disk screen only renders; the exit key is handled by the UMS watcher
+ * (which tears the gadget down and pops us). We just render once and wait to
+ * be popped, then drain the held exit key so the menu below us does not act on
+ * it. Because we (not the fastboot menu) are the top screen, the menu never
+ * sees the keys -- which is the whole point of the stack.
+ */
+static void disk_screen_run(void)
+{
+	int my_sp = menu_sp;
+
+	disk_screen_render();
+	while (menu_sp == my_sp)
+		thread_sleep(20);
+
+	while (lk2nd_boot_pressed_key())
+		thread_sleep(1);
+}
+
+static const struct menu_screen disk_screen = {
+	.mode = "Disk mode",
+	.run = disk_screen_run,
+};
+
+void menu_show_disk(const char *name, bool rw)
+{
+	disk_name = name;
+	disk_rw = rw;
+	menu_push(&disk_screen);
+}
+
+void menu_hide_disk(void)
+{
+	if (menu_sp >= 0 && menu_stack[menu_sp] == &disk_screen)
+		menu_pop();
 }
