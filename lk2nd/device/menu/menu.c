@@ -160,12 +160,39 @@ static struct {
 		y += incr; \
 	} while(0)
 
+#if LK2ND_EXTLINUX_SELECTOR
+void display_kernel_menu(struct extlinux_conf *conf);	/* defined below */
+#endif
+
+/* Resolve list index @i (which may include the leading "Choose Kernel"
+ * entry at 0) to a menu_options[] entry, or report it as the kernel option. */
+static const char *menu_option_name(unsigned int i, unsigned int offset, unsigned *color)
+{
+#if LK2ND_EXTLINUX_SELECTOR
+	if (offset && i == 0) {
+		*color = GREEN;
+		return "Choose Kernel";
+	}
+#endif
+	*color = menu_options[i - offset].color;
+	return menu_options[i - offset].name;
+}
+
 void display_fastboot_menu(void)
 {
 	struct fbcon_config *fb = fbcon_display();
 	int y, y_menu, old_scale, incr;
 	unsigned int sel = 0, i;
 	bool armv8 = is_scm_armv8_support();
+#if LK2ND_EXTLINUX_SELECTOR
+	/* Offer "Choose Kernel" as the first entry when an extlinux.conf has
+	 * more than one label. The scan mounts filesystems, so do it once. */
+	struct extlinux_conf *conf = lk2nd_extlinux_scan();
+	unsigned int offset = (conf && lk2nd_extlinux_count(conf) > 1) ? 1 : 0;
+#else
+	const unsigned int offset = 0;
+#endif
+	unsigned int nopts = ARRAY_SIZE(menu_options) + offset;
 
 	if (!fb)
 		return;
@@ -175,8 +202,12 @@ void display_fastboot_menu(void)
 	 */
 	scale_factor = max(1U, min(fb->width, fb->height) / (FONT_WIDTH * MIN_LINE));
 	old_scale = scale_factor;
-	incr = FONT_HEIGHT * scale_factor;
 
+#if LK2ND_EXTLINUX_SELECTOR
+redraw:	/* the kernel selector clears the screen, so redraw on return */
+#endif
+	scale_factor = old_scale;
+	incr = FONT_HEIGHT * scale_factor;
 	y = incr * 2;
 
 	fbcon_clear();
@@ -204,7 +235,7 @@ void display_fastboot_menu(void)
 
 	/* Skip lines for the menu */
 	y_menu = y;
-	y += incr * (ARRAY_SIZE(menu_options) + 1);
+	y += incr * (nopts + 1);
 
 	if (lk2nd_dev.single_key) {
 		fbcon_puts_ln(SILVER, y, incr, true, "Short press to navigate.");
@@ -247,13 +278,16 @@ void display_fastboot_menu(void)
 	incr = FONT_HEIGHT * scale_factor;
 	while (true) {
 		y = y_menu;
-		fbcon_clear_msg(y / FONT_HEIGHT, (y / FONT_HEIGHT + ARRAY_SIZE(menu_options) * scale_factor));
-		for (i = 0; i < ARRAY_SIZE(menu_options); ++i) {
+		fbcon_clear_msg(y / FONT_HEIGHT, (y / FONT_HEIGHT + nopts * scale_factor));
+		for (i = 0; i < nopts; ++i) {
+			unsigned color;
+			const char *name = menu_option_name(i, offset, &color);
+
 			fbcon_printf_ln(
-				i == sel ? menu_options[i].color : SILVER,
+				i == sel ? color : SILVER,
 				y, incr, true, "%c %s %c",
 				i == sel ? '>' : ' ',
-				menu_options[i].name,
+				name,
 				i == sel ? '<' : ' '
 			);
 		}
@@ -262,23 +296,29 @@ void display_fastboot_menu(void)
 
 		switch (wait_key()) {
 		case KEY_POWER:
+#if LK2ND_EXTLINUX_SELECTOR
+			if (offset && sel == 0) {
+				display_kernel_menu(conf);
+				goto redraw;	/* selector cleared the screen */
+			}
+#endif
 			y = y_menu + incr * sel;
 			fbcon_printf_ln(
-				menu_options[sel].color,
+				menu_options[sel - offset].color,
 				y, incr, true, ">> %s <<",
-				menu_options[sel].name
+				menu_options[sel - offset].name
 			);
-			menu_options[sel].action();
+			menu_options[sel - offset].action();
 			break;
 		case KEY_VOLUMEUP:
 			if (sel == 0)
-				sel = ARRAY_SIZE(menu_options) - 1;
+				sel = nopts - 1;
 			else
 				sel--;
 			break;
 		case KEY_VOLUMEDOWN:
 			sel++;
-			if (sel >= ARRAY_SIZE(menu_options))
+			if (sel >= nopts)
 				sel = 0;
 			break;
 		}
