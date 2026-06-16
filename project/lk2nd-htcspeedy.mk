@@ -50,6 +50,11 @@ DEFINES += ABOOT_DDR_RANGE_BANK1=1
 # persist partition; Volume-Up returns to fastboot. Pulls in app/aboot/ums.c.
 DEFINES += WITH_LK2ND_UMS=1
 
+# Also allow 'oem ums system rw' / 'userdata rw' to expose the protected Android
+# partitions read-write (target_ums_allow_rw()). Off by default upstream; easy
+# to corrupt a live install with, so this is a deliberate opt-in.
+DEFINES += LK2ND_UMS_ALLOW_PROT_ANDROID_RW=1
+
 # Bundle the lk2nd device DTB (lk2nd/device/dts/htcspeedy/htc-speedy.dts) so the
 # device framework identifies HTC Speedy and the boot menu can come up.
 LK2ND_BUNDLE_DTB := htc-speedy.dtb

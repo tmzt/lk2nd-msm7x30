@@ -126,10 +126,21 @@ const char *target_ums_filter(const char *name)
 	return name;
 }
 
-/* Only the cache ("persist") partition is safe to expose read-write. */
+/*
+ * The cache ("persist") partition is always safe to expose read-write. With
+ * LK2ND_UMS_ALLOW_PROT_ANDROID_RW the protected Android partitions (system,
+ * userdata) are writable too -- handy for editing a rootfs over USB, but easy
+ * to corrupt a live install with, so it is opt-in.
+ */
 bool target_ums_allow_rw(const char *partname)
 {
-	return !strcmp(partname, "persist");
+	if (!strcmp(partname, "persist"))
+		return true;
+#if LK2ND_UMS_ALLOW_PROT_ANDROID_RW
+	if (!strcmp(partname, "system") || !strcmp(partname, "userdata"))
+		return true;
+#endif
+	return false;
 }
 
 /* ---- USB / ULPI bring-up (msm7x30 integrated HS-USB PHY) ------------------
