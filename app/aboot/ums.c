@@ -71,6 +71,7 @@ struct csw {
 #define SCSI_REQUEST_SENSE	0x03
 #define SCSI_INQUIRY		0x12
 #define SCSI_MODE_SENSE6	0x1a
+#define SCSI_START_STOP_UNIT	0x1b
 #define SCSI_PREVENT_ALLOW	0x1e
 #define SCSI_READ_CAPACITY10	0x25
 #define SCSI_READ10		0x28
@@ -118,6 +119,7 @@ static event_t ums_online_evt;
 static volatile int ums_online;
 static volatile int ums_exit;		/* set when Vol-Up requests teardown */
 static volatile int ums_fault;		/* set on a write error: bail after CSW */
+static volatile int ums_eject;		/* set on a SCSI eject: bail after CSW */
 static volatile int ums_session_active;	/* a UMS session is running */
 static thread_t *ums_watch_thread;	/* Vol-Up watcher, created once */
 
@@ -415,6 +417,16 @@ static void ums_handle(const struct cbw *cbw)
 	case SCSI_PREVENT_ALLOW:
 		residue = 0;
 		break;
+	case SCSI_START_STOP_UNIT:
+		/*
+		 * The host's "safely remove" / eject sends START STOP UNIT with
+		 * LOEJ set; treat it like Vol-Up and return to fastboot once this
+		 * command's CSW has been sent (ums_run() checks ums_eject).
+		 */
+		if (cbw->cdb[4] & 0x02)
+			ums_eject = 1;
+		residue = 0;
+		break;
 	case SCSI_INQUIRY:
 		rlen = ums_inquiry(lun, ums_buf);
 		break;
@@ -495,6 +507,10 @@ static void ums_run(void)
 			return;
 		if (ums_fault) {		/* write error: CSW sent, now bail */
 			dprintf(INFO, "ums: write fault, returning to fastboot\n");
+			return;
+		}
+		if (ums_eject) {		/* host ejected: CSW sent, now bail */
+			dprintf(INFO, "ums: host ejected, returning to fastboot\n");
 			return;
 		}
 	}
@@ -654,6 +670,7 @@ static void ums_session(void)
 	ums_online = 0;
 	ums_exit = 0;
 	ums_fault = 0;
+	ums_eject = 0;
 	ums_session_active = 1;
 
 	/*
