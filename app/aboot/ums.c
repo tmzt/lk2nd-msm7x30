@@ -8,9 +8,9 @@
  * the whole card (wrp0). The target defaults to target_ums_default_lun() and
  * user-facing names are mapped through target_ums_filter() (per-target policy);
  * "full" exposes the whole eMMC. The LUN is read-only unless "rw" is given,
- * which target_ums_allow_rw() must permit. Volume-Up tears UMS down and brings
- * fastboot back. The hsusb UDC is single-gadget, so this is a mode switch, not
- * a composite device.
+ * which target_ums_allow_rw() must permit. The boot menu's select key (Power),
+ * Volume-Up, or a host eject tears UMS down and brings fastboot back. The hsusb
+ * UDC is single-gadget, so this is a mode switch, not a composite device.
  */
 
 #include <debug.h>
@@ -30,6 +30,9 @@
 #include <lib/bio.h>
 #include <partition_parser.h>
 #include <lk2nd/hw/bdev.h>
+#if WITH_LK2ND_DEVICE
+#include <lk2nd/device/keys.h>		/* lk2nd_keys_pressed(), KEY_* */
+#endif
 
 #include "fastboot.h"
 
@@ -483,7 +486,8 @@ static void ums_run(void)
 		if (ums_exit)
 			return;
 	}
-	dprintf(INFO, "ums: online, serving %u LUN(s); Vol-Up to exit\n", ums_nluns);
+	dprintf(INFO, "ums: online, serving %u LUN(s); Select or Vol-Up to exit\n",
+		ums_nluns);
 
 	for (;;) {
 		struct cbw cbw;
@@ -571,9 +575,23 @@ static struct udc_device ums_udc_device = {
 };
 
 /*
- * Vol-Up watcher. A dedicated thread keeps the PMIC poll off the USB transfer
- * path: while a session is active it reads Vol-Up every UMS_POLL_MS and, when
- * pressed, requests teardown (ums_exit) and signals both wait events so a
+ * Has the user asked to return to fastboot? The boot menu's select key (Power
+ * on this device) is the primary "return" key; Volume-Up works too. Without
+ * the lk2nd device keys, fall back to the target Volume-Up hook.
+ */
+static int ums_exit_requested(void)
+{
+#if WITH_LK2ND_DEVICE
+	return lk2nd_keys_pressed(KEY_POWER) || lk2nd_keys_pressed(KEY_VOLUMEUP);
+#else
+	return target_volume_up();
+#endif
+}
+
+/*
+ * Exit-key watcher. A dedicated thread keeps the key poll off the USB transfer
+ * path: while a session is active it reads the exit key every UMS_POLL_MS and,
+ * when pressed, requests teardown (ums_exit) and signals both wait events so a
  * thread blocked in a transfer or in the pre-online wait wakes and unwinds.
  * Created once and left running; idle (just sleeping) when no session is up.
  */
@@ -584,7 +602,7 @@ static int ums_watch(void *arg)
 		thread_sleep(UMS_POLL_MS);
 		if (!ums_session_active || ums_exit)
 			continue;
-		if (target_volume_up()) {
+		if (ums_exit_requested()) {
 			ums_exit = 1;
 			event_signal(&ums_txn, 0);	/* wake a blocked transfer */
 			event_signal(&ums_online_evt, 0);	/* and pre-online wait */
@@ -609,7 +627,7 @@ static int ums_resources_init(void)
 	if (!ums_buf)
 		return -1;
 
-	ums_watch_thread = thread_create("ums-volup", ums_watch, NULL,
+	ums_watch_thread = thread_create("ums-exit", ums_watch, NULL,
 					 DEFAULT_PRIORITY, DEFAULT_STACK_SIZE);
 	if (!ums_watch_thread)
 		return -1;
