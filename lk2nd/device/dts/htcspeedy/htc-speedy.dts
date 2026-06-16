@@ -9,14 +9,12 @@
 
 	lk2nd,dtb-files = "qcom-msm7630-htc-speedy";
 
-	/* Boot menu: navigate with Volume-Down, select with Volume-Up. */
-	lk2nd,menu-key-strings = "Volume Down", "Volume Up";
-
 	gpio-keys {
 		compatible = "gpio-keys";
 
 		/* HTC Speedy volume rocker is on PM8058 GPIO 27 (up) / 29 (down),
-		 * active-low (the same lines target_volume_up()/down() read). */
+		 * active-low (the same lines target_volume_up()/down() read).
+		 * Both keys navigate the boot menu. */
 		volume-up {
 			lk2nd,code = <KEY_VOLUMEUP>;
 			gpios = <&pmic 27 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>;
@@ -25,6 +23,16 @@
 		volume-down {
 			lk2nd,code = <KEY_VOLUMEDOWN>;
 			gpios = <&pmic 29 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>;
+		};
+
+		/* Power/lock button = msm7x30 TLMM GPIO 46, active-low (high at
+		 * rest, low while held) -- found by probing (it toggles TLMM 46
+		 * 1->0 on press). NOT the PM8058 PWRKEY, and not the PM8058 IRQ
+		 * line to the SoC (that is TLMM 27). The boot menu selects with
+		 * KEY_POWER. */
+		power {
+			lk2nd,code = <KEY_POWER>;
+			gpios = <&tlmm 46 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>;
 		};
 	};
 };
