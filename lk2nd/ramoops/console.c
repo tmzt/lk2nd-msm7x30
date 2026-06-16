@@ -1,23 +1,27 @@
 // SPDX-License-Identifier: BSD-3-Clause
 /*
- * Persistent (ramoops-compatible) console for early bring-up debugging.
+ * Persistent console: keep lk's log around so Linux can read it after a reboot.
  *
- * Mirrors lk's console output into a Linux "persistent_ram" buffer at a fixed
- * physical address. The buffer survives a warm reboot, so after lk2nd reboots
- * (e.g. back to fastboot) the log can be read from Linux via ramoops/pstore
- * (/sys/fs/pstore/console-ramoops).
+ * As lk prints, we also write each character into a fixed region of DRAM. DRAM
+ * keeps its contents across a warm reboot, so once the phone reboots into Linux
+ * the previous boot's lk log is still there. Linux's pstore subsystem (ramoops
+ * backend) is pointed at the same region in the device tree; on boot it finds
+ * the saved log and exposes it as a file, /sys/fs/pstore/console-ramoops-0.
+ * That is how we read lk's output on a device with no serial port.
  *
- * Enable by defining LK2ND_RAMOOPS_CONSOLE_BASE (and optionally _SIZE) for the
- * target. Point your Linux ramoops "reg" at the same region with ecc-size = 0
- * and console-size = LK2ND_RAMOOPS_CONSOLE_SIZE. The on-RAM layout matches
- * Linux's struct persistent_ram_buffer (no ECC):
+ * The region is laid out exactly like Linux's persistent_ram buffer (no ECC),
+ * so pstore can parse it: a "DBGC" signature, the length, then the text.
  *
  *     u32 sig ("DBGC"); u32 start; u32 size; u8 data[];
  *
+ * To use it: define LK2ND_RAMOOPS_CONSOLE_BASE (and optionally _SIZE) for the
+ * target, and point Linux's ramoops "reg" at the same region (ecc-size = 0,
+ * console-size = LK2ND_RAMOOPS_CONSOLE_SIZE).
+ *
  * lk2nd_console_init()/_putc() override the weak stubs in
- * platform/msm_shared/debug.c. _init() is called from target_init() (after the
- * MMU is up), maps the region, and seeds it with whatever has been logged so
- * far this boot via log_copy(); _putc() then appends every later character.
+ * platform/msm_shared/debug.c: _init() (from target_init(), once the MMU is up)
+ * maps the region and seeds it with the log so far; _putc() appends each later
+ * character.
  */
 
 #include <debug.h>
