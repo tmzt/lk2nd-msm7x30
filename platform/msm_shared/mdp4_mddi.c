@@ -20,7 +20,6 @@
 #include <debug.h>
 #include <reg.h>
 #include <string.h>
-#include <malloc.h>
 #include <platform.h>
 #include <platform/timer.h>
 #include <dev/fbcon.h>
@@ -28,6 +27,15 @@
 
 /* MDP4 register window. Matches MSM_MDP_BASE1 (mddi_hw.h) for MDP4=1. */
 #define MDP4_MMIO_BASE			0xA3F00000
+
+/*
+ * Framebuffer in DRAM. The ~750 KiB RGB565 fb is too large for lk's small heap,
+ * and MDP4 DMAs from a physical address, so use the target's fixed reserved
+ * region (LCDC_FB_ADDR, 0x08008000 on HTC Speedy) rather than memalign().
+ */
+#ifndef LCDC_FB_ADDR
+#define LCDC_FB_ADDR			0x08008000
+#endif
 
 #define mdp4_wr(reg, val)		writel((val), MDP4_MMIO_BASE + (reg))
 #define mdp4_rd(reg)			readl(MDP4_MMIO_BASE + (reg))
@@ -87,7 +95,12 @@
 #define REG_MDP4_RGB1_OP_MODE		(REG_MDP4_RGB1_BASE + 0x058)
 /* (unpack-1)<<13 | (bpp-1)<<9 | a<<6 | r<<4 | b<<2 | g; RGB565 => 0x4216 */
 #define MDP4_RGB_SRC_FORMAT_RGB565	0x4216
-#define MDP4_RGB_UNPACK_RGB565		0x00010204
+/* The R/B order is in the unpack pattern, not the format word. The splash
+ * (splash.h imageBuffer) is plain RGB565, so use the RGB565 source unpack
+ * 0x00020001 (mainline DRM DRM_FORMAT_RGB565 mapping / downstream MDP_RGB_565).
+ * The fbdev value 0x00010204 garbled the colours; BGR565 0x00010002 swapped
+ * R/B (blue Tux feet). */
+#define MDP4_RGB_UNPACK_RGB565		0x00020001
 
 /* MDDI video packet descriptor */
 #define MDDI_VDO_PACKET_PRIM		0xc3
@@ -209,13 +222,8 @@ struct fbcon_config *mdp4_mddi_init(void)
 {
 	unsigned w = TARGET_XRES, h = TARGET_YRES;
 	unsigned size = w * h * 2;	/* RGB565 */
-	void *base;
+	void *base = (void *)LCDC_FB_ADDR;
 
-	base = memalign(4096, size);
-	if (!base) {
-		dprintf(CRITICAL, "mdp4-mddi: framebuffer alloc failed (%u bytes)\n", size);
-		return NULL;
-	}
 	memset(base, 0, size);
 
 	mdp4_fb.base         = base;
