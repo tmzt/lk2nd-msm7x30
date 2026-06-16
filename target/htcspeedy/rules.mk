@@ -21,13 +21,22 @@ LCDC_FB_ADDR         := 0x08008000
 
 KEYS_USE_GPIO_KEYPAD := 1
 
-# HTC Speedy uses MDP4 + MDDI (command-mode Novatek panel), not LCDC. Display
-# bring-up reuses HBOOT's live panel and is being added separately; gate the
-# feature flags on ENABLE_DISPLAY so display-off builds skip the display paths.
+# HTC Speedy uses MDP4 + MDDI (command-mode Novatek panel), not LCDC. M1 reuses
+# HBOOT's live panel via the legacy display_init() -> mdp4_mddi_init() path.
+#
+# lk2nd/project/base.mk forces ENABLE_DISPLAY=0 unless LK2ND_DISPLAY (the
+# lk2nd/display framework) is selected; we don't use that framework, so
+# re-assert it here (target rules.mk is processed after base.mk).
+ENABLE_DISPLAY := 1
+
 ifneq ($(ENABLE_DISPLAY),0)
 DEFINES += DISPLAY_SPLASH_SCREEN=1
 DEFINES += DISPLAY_TYPE_MDDI=1
 DEFINES += DISPLAY_TYPE_LCDC=0
+# Use the MDP4 -> MDDI scanout (mdp4_mddi.c) rather than the legacy mddi.c
+# controller-DMA path; the panel/link/clocks are already up from HBOOT.
+DEFINES += MDP4_MDDI=1
+MODULES += dev/fbcon
 endif
 DEFINES += MMC_BOOT_ADM=0
 DEFINES += TARGET_USES_RSPIN_LOCK=0

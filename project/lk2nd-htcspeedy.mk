@@ -20,9 +20,9 @@ LK2ND_BOOT_MEM_SIZE := 0x0C000000
 # kernel dies before its console.
 DEFINES += DEVICE_TREE=1
 
-# Display (MDP4 + MDDI) bring-up reuses HBOOT's live panel and is still in
-# progress; build display-off for now.
-ENABLE_DISPLAY := 0
+# Display (MDP4 + MDDI): reuse HBOOT's live panel + the MDP4 scanout
+# (mdp4_mddi.c, MDP4_MDDI). M1 bring-up.
+ENABLE_DISPLAY := 1
 
 # Mirror the boot log into a Linux-readable ramoops/pstore "console" region that
 # survives a warm reboot (set your Linux ramoops "reg" to match, with

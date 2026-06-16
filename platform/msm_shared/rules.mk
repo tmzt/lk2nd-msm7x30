@@ -738,7 +738,11 @@ $(error Unknown crypto software backend: $(CRYPTO_SW_BACKEND))
 endif
 
 ifneq ($(filter MDP4=1, $(DEFINES)),)
-ifeq ($(ENABLE_DISPLAY), 0)
+# The generic QC display stack (mdp4.o, mipi_dsi.o, lcdc.o, mddi.o, hdmi, ...)
+# is not wired up for MDP4 msm7x30 targets. HTC Speedy's display (M1) instead
+# drives MDDI through platform/msm_shared/mdp4_mddi.o + the display_init() path
+# (kept; not in the list below), so strip the generic stack regardless of
+# ENABLE_DISPLAY rather than erroring out.
 MODULES := $(filter-out dev/panel/msm, $(MODULES))
 DISPLAY_OBJS := \
 	$(LOCAL_DIR)/display.o \
@@ -754,9 +758,6 @@ DISPLAY_OBJS := \
 	platform/$(PLATFORM)/panel%.o \
 	target/$(TARGET)/target_display.o
 OBJS := $(filter-out $(DISPLAY_OBJS), $(OBJS))
-else
-$(error Display support in $(TARGET) is currently broken)
-endif
 endif
 
 ifeq ($(ENABLE_RPMB_SUPPORT), 1)

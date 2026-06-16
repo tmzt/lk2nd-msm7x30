@@ -38,6 +38,7 @@
 #include <platform/debug.h>
 #include <platform/iomap.h>
 #include <mddi_hw.h>
+#include <mddi.h>		/* mddi_init() / mdp4_mddi_init() */
 #include "gpio_hw.h"
 #include <dev/lcdc.h>
 #include <platform.h>
@@ -208,12 +209,24 @@ void display_init(void)
 	struct fbcon_config *fb_cfg;
 
 #if DISPLAY_TYPE_MDDI
+#ifdef MDP4_MDDI
+	/*
+	 * M1: HBOOT already powered + initialised the panel, brought the MDDI
+	 * link up and left the MDP/MDDI clocks running (the state Linux starts
+	 * from), so we skip the legacy clock/panel-poweron/host init and just
+	 * route MDP4 -> MDDI and scan out our own framebuffer.
+	 */
+	fb_cfg = mdp4_mddi_init();
+	if (fb_cfg)
+		fbcon_setup(fb_cfg);
+#else
 	mddi_pmdh_clock_init();
 	mddi_panel_poweron();
 	/* We need to config GPIO 38 for Sleep clock with Spl Fun 2 */
 	toshiba_pmic_gpio_init(GPIO38_GPIO_CNTRL);
 	fb_cfg = mddi_init();
 	fbcon_setup(fb_cfg);
+#endif
 #endif
 
 #if DISPLAY_TYPE_LCDC
