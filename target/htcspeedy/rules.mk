@@ -37,6 +37,11 @@ DEFINES += DISPLAY_TYPE_LCDC=0
 # controller-DMA path; the panel/link/clocks are already up from HBOOT.
 DEFINES += MDP4_MDDI=1
 MODULES += dev/fbcon
+# Borrow only cont-splash's refresh (a throttled thread that owns
+# fbcon update_start and kicks our mdp4_mddi_kickoff) -- the rest of the setup
+# stays in mdp4_mddi.c. Not the full cont-splash framework (Option A).
+INCLUDES += -I$(LK_TOP_DIR)/lk2nd/display/cont-splash
+OBJS += lk2nd/display/cont-splash/refresh.o
 endif
 DEFINES += MMC_BOOT_ADM=0
 DEFINES += TARGET_USES_RSPIN_LOCK=0

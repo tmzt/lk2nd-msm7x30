@@ -11,11 +11,24 @@
 #include "cont-splash.h"
 #include "mdp.h"
 
+#if MDP4 && defined(MDP4_MDDI)
+#include <mddi.h>	/* mdp4_mddi_kickoff() */
+#endif
+
 static event_t refresh_event;
 
 static void mdp_refresh(void)
 {
-#if MDP3 || MDP4
+#if MDP4 && defined(MDP4_MDDI)
+	/*
+	 * msm7x30 MDDI command-mode: our setup (mdp4_mddi.c) drives the overlay
+	 * path, so push a frame with the MDP4 OVLP0 kick rather than DMA_P_START
+	 * (and there is no DSI trigger). MDDI's DISP_INTF_SEL=0xa shares
+	 * bits[1:0]=0x2 with DSI_CMD, so mdp_setup_refresh() already detects it
+	 * as command mode.
+	 */
+	mdp4_mddi_kickoff();
+#elif MDP3 || MDP4
 	writel(1, MDP_DMA_P_START);
 #ifdef DSI_CMD_MODE_MDP_SW_TRIGGER
 	writel(1, DSI_CMD_MODE_MDP_SW_TRIGGER);
@@ -81,7 +94,7 @@ bool mdp_setup_refresh(struct fbcon_config *fb)
 	cmd_mode = BITS_SHIFT(sel, 20, 19) == 0x1; /* OUT_SEL == DSI_CMD? */
 #elif MDP4
 	sel = readl(MDP_DISP_INTF_SEL);
-	cmd_mode = BITS_SHIFT(sel, 1, 0) == 0x2; /* PRIM_INTF_SEL == DSI_CMD? */
+	cmd_mode = BITS_SHIFT(sel, 1, 0) == 0x2; /* PRIM_INTF_SEL == DSI_CMD? (MDDI 0xa too) */
 #elif MDP5
 	sel = readl(MDP_CTL_0_BASE + CTL_TOP);
 	cmd_mode = !!(sel & BIT(17)); /* MODE_SEL == Command Mode? */

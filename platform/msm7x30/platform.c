@@ -38,7 +38,8 @@
 #include <platform/debug.h>
 #include <platform/iomap.h>
 #include <mddi_hw.h>
-#include <mddi.h>		/* mddi_init() / mdp4_mddi_init() */
+#include <mddi.h>		/* mddi_init() / mdp4_mddi_init() / mdp4_mddi_kickoff() */
+#include <cont-splash.h>	/* mdp_setup_refresh() */
 #include "gpio_hw.h"
 #include <dev/lcdc.h>
 #include <platform.h>
@@ -211,14 +212,17 @@ void display_init(void)
 #if DISPLAY_TYPE_MDDI
 #ifdef MDP4_MDDI
 	/*
-	 * M1: HBOOT already powered + initialised the panel, brought the MDDI
-	 * link up and left the MDP/MDDI clocks running (the state Linux starts
-	 * from), so we skip the legacy clock/panel-poweron/host init and just
-	 * route MDP4 -> MDDI and scan out our own framebuffer.
+	 * HBOOT already powered + initialised the panel, brought the MDDI link
+	 * up and left the MDP/MDDI clocks running (the state Linux starts from),
+	 * so we skip the legacy clock/panel-poweron/host init: mdp4_mddi_init()
+	 * does our MDP4 -> MDDI scanout setup, then cont-splash owns the per-frame
+	 * refresh (a throttled thread that kicks our mdp4_mddi_kickoff()).
 	 */
 	fb_cfg = mdp4_mddi_init();
-	if (fb_cfg)
+	if (fb_cfg) {
+		mdp_setup_refresh(fb_cfg);
 		fbcon_setup(fb_cfg);
+	}
 #else
 	mddi_pmdh_clock_init();
 	mddi_panel_poweron();

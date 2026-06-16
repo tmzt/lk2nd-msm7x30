@@ -63,6 +63,11 @@
 #define MSM_CSR_BASE    0xC0100000
 #define MSM_GCC_BASE 	0xC0182000
 
+/* MDP4 register window (matches MSM_MDP_BASE1 in platform/msm_shared/mddi_hw.h).
+ * Lets the shared mdp4.h MDP_* register macros (REG_MDP-based) resolve. */
+#define MDP_BASE        0xA3F00000
+#define REG_MDP(off)    (MDP_BASE + (off))
+
 #define MSM_SDC1_BASE   0xA0400000
 #define MSM_SDC2_BASE   0xA0500000
 #define MSM_SDC3_BASE   0xA3000000

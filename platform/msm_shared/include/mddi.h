@@ -79,7 +79,10 @@ struct __attribute__ ((packed)) mddi_client_caps {
 
 void mddi_remote_write(unsigned val, unsigned reg);
 struct fbcon_config *mddi_init(void);
-/* MDP4 -> MDDI command-mode scanout (platform/msm_shared/mdp4_mddi.c). */
+/* MDP4 -> MDDI command-mode scanout (platform/msm_shared/mdp4_mddi.c).
+ * mdp4_mddi_init() does the one-time setup and returns the fb; mdp4_mddi_kickoff()
+ * pushes one frame (used as the cont-splash refresh kick for MDDI). */
 struct fbcon_config *mdp4_mddi_init(void);
+void mdp4_mddi_kickoff(void);
 
 #endif				/* __PLATFORM_MDDI_H */

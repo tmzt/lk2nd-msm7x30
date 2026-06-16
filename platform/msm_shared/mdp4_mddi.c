@@ -189,7 +189,7 @@ static void mdp4_mddi_update(struct fbcon_config *fb)
  * clear it (STATUS latches regardless of ENABLE; unacked DONE stalls the engine
  * after a few frames). Bounded so a missing DONE cannot hang the boot.
  */
-static void mdp4_mddi_kickoff(void)
+void mdp4_mddi_kickoff(void)
 {
 	unsigned done = MDP4_INTR_OVERLAY0_DONE | MDP4_INTR_DMA_P_DONE;
 	int t;
