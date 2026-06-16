@@ -14,6 +14,7 @@
 
 #include <lk2nd/boot.h>
 #include <lk2nd/device/keys.h>
+#include <lk2nd/menu.h>
 #include <lk2nd/util/minmax.h>
 #include <lk2nd/version.h>
 
@@ -422,5 +423,32 @@ void display_default_image_on_screen(void)
 
 	fbcon_puts_ln(WHITE, y, incr, true, xstr(BOARD));
 	fbcon_puts_ln(SILVER, y, incr, true, LK2ND_VERSION);
+	fbcon_flush();
+}
+
+void display_ums_screen(const char *name, bool rw)
+{
+	struct fbcon_config *fb = fbcon_display();
+	const char *key = lk2nd_dev.menu_keys.select ? lk2nd_dev.menu_keys.select
+						     : "Power key";
+	int y, incr;
+
+	if (!fb)
+		return;
+
+	scale_factor = max(1U, min(fb->width, fb->height) / (FONT_WIDTH * MIN_LINE));
+	incr = FONT_HEIGHT * scale_factor;
+	y = fb->height / 2 - 2 * incr;
+
+	fbcon_clear();
+
+	/* rw is the riskier mode (whole partition writable) -- flag it. */
+	fbcon_printf_ln(rw ? ORANGE : WHITE, y, incr, true,
+			"USB DISK MOUNTED -- %s (%s)",
+			name ? name : "disk", rw ? "rw" : "ro");
+	y += incr;
+	fbcon_printf_ln(SILVER, y, incr, true,
+			"Press %s to return to fastboot", key);
+
 	fbcon_flush();
 }

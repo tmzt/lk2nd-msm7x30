@@ -33,6 +33,9 @@
 #if WITH_LK2ND_DEVICE
 #include <lk2nd/device/keys.h>		/* lk2nd_keys_pressed(), KEY_* */
 #endif
+#if WITH_LK2ND_DEVICE_MENU
+#include <lk2nd/menu.h>			/* display_ums_screen() */
+#endif
 
 #include "fastboot.h"
 
@@ -488,6 +491,14 @@ static void ums_run(void)
 	}
 	dprintf(INFO, "ums: online, serving %u LUN(s); Select or Vol-Up to exit\n",
 		ums_nluns);
+#if WITH_LK2ND_DEVICE_MENU
+	{
+		const char *nm = ums_luns[0].bdev->label;
+
+		display_ums_screen(nm ? nm : ums_luns[0].bdev->name,
+				   ums_luns[0].writable);
+	}
+#endif
 
 	for (;;) {
 		struct cbw cbw;
