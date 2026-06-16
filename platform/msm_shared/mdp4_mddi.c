@@ -17,6 +17,7 @@
  * Copyright (C) 2025 Timothy Meade <zt.tmzt@gmail.com>.
  */
 
+#include <arch/ops.h>
 #include <debug.h>
 #include <reg.h>
 #include <string.h>
@@ -193,6 +194,17 @@ void mdp4_mddi_kickoff(void)
 {
 	unsigned done = MDP4_INTR_OVERLAY0_DONE | MDP4_INTR_DMA_P_DONE;
 	int t;
+
+	/*
+	 * Push pending CPU writes to DRAM before the MDDI DMA reads the
+	 * framebuffer. fbcon draws with the cache on and fbcon_flush() cleans
+	 * the cache only *after* calling update_start() (us), so small writes
+	 * like the menu's glyphs would still be in the cache when we kick and
+	 * the DMA would scan out stale memory (a full-screen splash self-evicts
+	 * and happened to work; the menu's last-drawn options did not).
+	 */
+	arch_clean_invalidate_cache_range((addr_t)mdp4_fb.base,
+		mdp4_fb.width * mdp4_fb.height * (mdp4_fb.bpp / 8));
 
 	mdp4_wr(REG_MDP4_INTR_CLEAR, done);
 	mdp4_wr(REG_MDP4_OVERLAY_FLUSH, MDP4_FLUSH_MIXER0 | MDP4_FLUSH_RGB1);
