@@ -39,6 +39,46 @@ enum fbcon_colors {
 
 static int scale_factor = 0;
 
+/*
+ * Screen stack. Each screen is a status "mode" (shown in the header) plus a
+ * run() that renders it and handles keys until the stack changes. push()/pop()
+ * set menu_dirty so a screen blocked in wait_key() wakes, lets the current
+ * run() return, and display_current_screen() renders the new top -- this is
+ * what makes a screen pushed from another thread (e.g. UMS) appear without a
+ * key press. Only the top screen reads keys, so a background screen never acts
+ * on them.
+ */
+struct menu_screen {
+	const char *mode;
+	void (*run)(void);
+};
+
+#define MENU_STACK_MAX 4
+static const struct menu_screen *menu_stack[MENU_STACK_MAX];
+static int menu_sp = -1;
+static volatile int menu_dirty;
+
+static void menu_push(const struct menu_screen *s)
+{
+	if (menu_sp + 1 < MENU_STACK_MAX) {
+		menu_stack[++menu_sp] = s;
+		menu_dirty = 1;
+	}
+}
+
+static void menu_pop(void)
+{
+	if (menu_sp >= 0) {
+		menu_sp--;
+		menu_dirty = 1;
+	}
+}
+
+static const char *menu_current_mode(void)
+{
+	return menu_sp >= 0 ? menu_stack[menu_sp]->mode : "";
+}
+
 static void fbcon_puts(const char *str, unsigned type, int y, bool center)
 {
 	struct fbcon_config *fb = fbcon_display();
@@ -98,8 +138,11 @@ static uint16_t wait_key(void)
 	int press_start = 0;
 	int press_duration;
 
-	while (!(keycode = lk2nd_boot_pressed_key()))
+	while (!(keycode = lk2nd_boot_pressed_key())) {
+		if (menu_dirty)			/* stack changed: caller re-renders */
+			return 0;
 		thread_sleep(1);
+	}
 
 	press_start = current_time();
 
@@ -183,6 +226,7 @@ void display_fastboot_menu(void)
 {
 	struct fbcon_config *fb = fbcon_display();
 	int y, y_menu, old_scale, incr;
+	int my_sp = menu_sp;		/* our level: yield if a screen is pushed */
 	unsigned int sel = 0, i;
 	bool armv8 = is_scm_armv8_support();
 #if LK2ND_EXTLINUX_SELECTOR
@@ -231,7 +275,7 @@ redraw:	/* the kernel selector clears the screen, so redraw on return */
 		fbcon_puts_ln(RED, y, incr, true, "Unknown (FIXME!)");
 	y += incr;
 
-	fbcon_puts_ln(RED, y, incr, true, "Fastboot mode");
+	fbcon_puts_ln(RED, y, incr, true, menu_current_mode());
 	y += incr;
 
 	/* Skip lines for the menu */
@@ -278,6 +322,8 @@ redraw:	/* the kernel selector clears the screen, so redraw on return */
 	scale_factor = old_scale;
 	incr = FONT_HEIGHT * scale_factor;
 	while (true) {
+		if (menu_sp != my_sp)	/* a screen was pushed/popped: yield to it */
+			return;
 		y = y_menu;
 		fbcon_clear_msg(y / FONT_HEIGHT, (y / FONT_HEIGHT + nopts * scale_factor));
 		for (i = 0; i < nopts; ++i) {
@@ -323,6 +369,37 @@ redraw:	/* the kernel selector clears the screen, so redraw on return */
 				sel = 0;
 			break;
 		}
+	}
+}
+
+static const struct menu_screen fastboot_screen = {
+	.mode = "Fastboot mode",
+	.run = display_fastboot_menu,
+};
+
+/*
+ * display_current_screen() - Run the boot menu via the screen stack.
+ *
+ * Replaces the direct display_fastboot_menu() call from aboot. The fastboot
+ * menu is the base screen; other screens (e.g. UMS "Disk mode") push on top
+ * and pop off. Each screen's run() returns when the stack changes, and we
+ * render whatever is now on top -- so a screen pushed from another thread
+ * appears immediately.
+ */
+void display_current_screen(void)
+{
+	if (menu_sp < 0)
+		menu_push(&fastboot_screen);
+
+	for (;;) {
+		const struct menu_screen *top;
+
+		menu_dirty = 0;
+		top = menu_sp >= 0 ? menu_stack[menu_sp] : NULL;
+		if (top)
+			top->run();
+		else
+			thread_sleep(20);	/* empty stack: idle */
 	}
 }
 

@@ -104,6 +104,9 @@
 #include <lk2nd/device.h>
 #include <lk2nd/device/keys.h>
 #endif
+#if WITH_LK2ND_DEVICE_MENU
+#include <lk2nd/menu.h>
+#endif
 #if WITH_LK2ND_BOOT
 #include <lk2nd/boot.h>
 #endif
@@ -5933,7 +5936,9 @@ fastboot:
 	fastboot_init(ADD_SALT_BUFF_OFFSET(target_get_scratch_address()),
 		SUB_SALT_BUFF_OFFSET(target_get_max_flash_size()));
 #endif
-#if FBCON_DISPLAY_MSG || WITH_LK2ND_DEVICE_MENU
+#if WITH_LK2ND_DEVICE_MENU
+	display_current_screen();	/* fastboot menu via the screen stack */
+#elif FBCON_DISPLAY_MSG
 	display_fastboot_menu();
 #endif
 }
