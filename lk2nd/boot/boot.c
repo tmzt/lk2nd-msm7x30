@@ -68,7 +68,7 @@ static void lk2nd_scan_devices(void)
 		 * which floods the log with per-command MMC traffic. */
 		lk2nd_print_file_tree(mountpoint, " ");
 
-		lk2nd_try_extlinux(mountpoint);
+		lk2nd_extlinux_autorun(mountpoint);
 		dprintf(INFO, "boot: %s mounted but no bootable /extlinux/extlinux.conf\n",
 			bdev->name);
 	}

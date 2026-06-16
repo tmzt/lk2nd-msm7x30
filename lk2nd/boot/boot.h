@@ -10,7 +10,6 @@
 /* util.c */
 void lk2nd_print_file_tree(char *root, char *prefix);
 
-/* extlinux.c */
-void lk2nd_try_extlinux(const char *mountpoint);
+/* extlinux.c public API (probe/list/run/autorun) lives in <lk2nd/boot.h> */
 
 #endif /* LK2ND_BOOT_BOOT_H */

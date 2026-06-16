@@ -29,6 +29,14 @@ struct label {
 	const char *cmdline;
 };
 
+struct extlinux_conf {
+	char *data;		/* file contents; label strings point into this */
+	struct label *labels;
+	int count;
+	int default_idx;
+	char root[64];		/* mount root, for expand_conf() path expansion */
+};
+
 enum token {
 	CMD_LABEL,
 	CMD_DEFAULT,
@@ -194,21 +202,23 @@ static int count_lines(char *data, size_t size)
 }
 
 /**
- * parse_conf() - Extract default label from extlinux.conf
- * @data: File contents
- * @size: Length of the file
- * @label: structure to write strings to
+ * parse_labels() - Parse every label out of extlinux.conf
+ * @data:        File contents
+ * @size:        Length of the file
+ * @labels_out:  returns the newly allocated array of labels
+ * @count_out:   returns the number of labels
+ * @default_out: returns the index of the default label
  *
- * Find the default label in the file and extract strings from it.
- * This function may destroy the file by changing some newlines to nulls
- * as it may be implemented by pointing into the data buffer to return
- * the configuration strings.
+ * Parse all labels in the file and return them. This function may destroy
+ * the file by changing some newlines to nulls as the returned label strings
+ * point into the data buffer (which must outlive the labels).
  *
  * NOTE: The data buffer must be one byte longer than the actual data.
  *
  * Returns: 0 on success or negative error on parse failure.
  */
-static int parse_conf(char *data, size_t size, struct label *label)
+static int parse_labels(char *data, size_t size, struct label **labels_out,
+			int *count_out, int *default_out)
 {
 	char *command = NULL, *value = NULL;
 	char *overlay, *saveptr;
@@ -219,7 +229,6 @@ static int parse_conf(char *data, size_t size, struct label *label)
 	} *commands;
 	int commands_count;
 	struct label *labels;
-	struct label *default_label = NULL;
 	const char *default_name = "";
 	int labels_count = 0;
 	int label_idx;
@@ -302,18 +311,17 @@ static int parse_conf(char *data, size_t size, struct label *label)
 		}
 	}
 
-	default_label = &labels[0];
-
+	*default_out = 0;
 	for (i = 0; i < labels_count; ++i) {
 		if (!strcmp(default_name, labels[i].name)) {
-			default_label = &labels[i];
+			*default_out = i;
 			break;
 		}
 	}
 
-	memcpy(label, default_label, sizeof(*label));
+	*labels_out = labels;
+	*count_out = labels_count;
 
-	free(labels);
 	free(commands);
 
 	return 0;
@@ -666,25 +674,27 @@ static void lk2nd_boot_label(struct label *label)
 }
 
 /**
- * lk2nd_try_extlinux() - Try to boot with extlinux
+ * lk2nd_extlinux_probe() - Parse the extlinux.conf under @root.
  *
- * Check if /extlinux/extlinux.conf exists and try to
- * boot it if so.
+ * Open <root>/extlinux/extlinux.conf and parse all of its labels. Returns a
+ * newly allocated conf (free with lk2nd_extlinux_free()) or NULL if there is
+ * no config or it has no usable labels.
  */
-void lk2nd_try_extlinux(const char *root)
+struct extlinux_conf *lk2nd_extlinux_probe(const char *root)
 {
+	struct extlinux_conf *conf;
 	struct filehandle *fileh;
 	struct file_stat stat;
-	struct label label = {0};
+	struct label *labels;
+	int count, default_idx, ret;
 	char path[64];
 	char *data;
-	int ret;
 
 	snprintf(path, sizeof(path), "%s/extlinux/extlinux.conf", root);
 	ret = fs_open_file(path, &fileh);
 	if (ret < 0) {
 		dprintf(SPEW, "No extlinux config in %s: %d\n", root, ret);
-		return;
+		return NULL;
 	}
 
 	fs_stat_file(fileh, &stat);
@@ -692,27 +702,109 @@ void lk2nd_try_extlinux(const char *root)
 	fs_read_file(fileh, data, 0, stat.size);
 	fs_close_file(fileh);
 
-	ret = parse_conf(data, stat.size, &label);
-	if (ret < 0)
-		goto error;
+	ret = parse_labels(data, stat.size, &labels, &count, &default_idx);
+	if (ret < 0) {
+		dprintf(INFO, "Failed to parse %s\n", path);
+		free(data);
+		return NULL;
+	}
 
-	if (!expand_conf(&label, root))
-		goto error;
+	conf = calloc(1, sizeof(*conf));
+	conf->data = data;
+	conf->labels = labels;
+	conf->count = count;
+	conf->default_idx = default_idx;
+	snprintf(conf->root, sizeof(conf->root), "%s", root);
 
-	free(data);
+	dprintf(INFO, "extlinux: parsed %s (%d label%s, default '%s')\n",
+		path, count, count == 1 ? "" : "s", labels[default_idx].name);
+	return conf;
+}
 
-	dprintf(INFO, "extlinux: parsed %s\n", path);
+int lk2nd_extlinux_count(const struct extlinux_conf *conf)
+{
+	return conf ? conf->count : 0;
+}
+
+int lk2nd_extlinux_default(const struct extlinux_conf *conf)
+{
+	return conf ? conf->default_idx : 0;
+}
+
+/**
+ * lk2nd_extlinux_list() - Copy up to @max label names into @names.
+ *
+ * Returns the number of names written.
+ */
+int lk2nd_extlinux_list(const struct extlinux_conf *conf, const char **names, int max)
+{
+	int i, n;
+
+	if (!conf)
+		return 0;
+
+	n = conf->count < max ? conf->count : max;
+	for (i = 0; i < n; ++i)
+		names[i] = conf->labels[i].name;
+
+	return n;
+}
+
+/**
+ * lk2nd_extlinux_run() - Load all files from label @idx and boot.
+ *
+ * Does not return on success. On failure it returns and the conf is still
+ * valid (a caller may try another label).
+ */
+void lk2nd_extlinux_run(struct extlinux_conf *conf, int idx)
+{
+	struct label label;
+
+	if (!conf || idx < 0 || idx >= conf->count)
+		return;
+
+	label = conf->labels[idx];	/* expand_conf() mutates a copy */
+
+	if (!expand_conf(&label, conf->root)) {
+		dprintf(INFO, "extlinux: label '%s' is not bootable\n", label.name);
+		return;
+	}
+
+	dprintf(INFO, "extlinux: booting '%s'\n", label.name);
 	dprintf(INFO, "extlinux:   kernel    = %s\n", label.kernel);
 	dprintf(INFO, "extlinux:   dtb       = %s\n", label.dtb);
-	dprintf(INFO, "extlinux:   dtbdir    = %s\n", label.dtbdir);
 	dprintf(INFO, "extlinux:   initramfs = %s\n", label.initramfs);
 	dprintf(INFO, "extlinux:   cmdline   = %s\n", label.cmdline);
 
 	lk2nd_boot_label(&label);
+}
 
-	return;
+void lk2nd_extlinux_free(struct extlinux_conf *conf)
+{
+	int i;
 
-error:
-	dprintf(INFO, "Failed to parse extlinux.conf\n");
-	free(data);
+	if (!conf)
+		return;
+
+	for (i = 0; i < conf->count; ++i)
+		free(conf->labels[i].dtboverlays);
+	free(conf->labels);
+	free(conf->data);
+	free(conf);
+}
+
+/**
+ * lk2nd_extlinux_autorun() - Probe @root and boot its default label.
+ *
+ * The classic "check for /extlinux/extlinux.conf and boot it" path.
+ */
+void lk2nd_extlinux_autorun(const char *root)
+{
+	struct extlinux_conf *conf = lk2nd_extlinux_probe(root);
+
+	if (!conf)
+		return;
+
+	lk2nd_extlinux_run(conf, conf->default_idx);
+	lk2nd_extlinux_free(conf);
 }
