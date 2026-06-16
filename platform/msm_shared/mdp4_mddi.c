@@ -238,6 +238,16 @@ struct fbcon_config *mdp4_mddi_init(void)
 	mdp4_pipe_configured = 0;
 	mdp4_mddi_hw_init();
 
+	/*
+	 * Program the RGB1 -> OVLP0 -> DMA_P scanout pipe once, here in the setup.
+	 * cont-splash owns the per-frame refresh via mdp4_mddi_kickoff()
+	 * (fb->update_start, which mdp_setup_refresh() overrides to a kickoff-only
+	 * path once it detects command mode). That kickoff only flushes + kicks the
+	 * already-configured pipe; it does NOT re-point it at the framebuffer, so
+	 * the pipe must be set up now or nothing is ever scanned out.
+	 */
+	mdp4_mddi_update(&mdp4_fb);
+
 	dprintf(INFO, "mdp4-mddi: %ux%u RGB565 fb @ %p (phys 0x%08x)\n",
 		w, h, base, (unsigned)PA((addr_t)base));
 	return &mdp4_fb;
