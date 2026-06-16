@@ -54,4 +54,13 @@ DEFINES += WITH_LK2ND_UMS=1
 # device framework identifies HTC Speedy and the boot menu can come up.
 LK2ND_BUNDLE_DTB := htc-speedy.dtb
 
+# lk2nd's own on-screen boot menu (lk2nd/device/menu). The module auto-defines
+# WITH_LK2ND_DEVICE_MENU=1, which compiles menu.o and enables the
+# display_fastboot_menu() call in aboot. It draws over our MDP4/MDDI framebuffer
+# and is navigated with the PM8058 volume keys (lk2nd/hw/gpio/pm8058.c). Not
+# auto-added by lk2nd.mk here because we drive the display via cont-splash
+# directly rather than via a "lk2nd/display" module. Conflicts with
+# ENABLE_FBCON_DISPLAY_MSG (the menu rules.mk enforces this).
+MODULES += lk2nd/device/menu
+
 include lk2nd/project/lk2nd.mk

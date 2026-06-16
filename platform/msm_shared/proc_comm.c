@@ -313,6 +313,12 @@ void reboot(unsigned reboot_reason)
 	for (;;) ;
 }
 
+void power_off(void)
+{
+	msm_proc_comm(PCOM_POWER_DOWN, 0, 0);
+	for (;;) ;
+}
+
 int mmc_clock_enable_disable(unsigned id, unsigned enable)
 {
 	if (enable) {

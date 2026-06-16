@@ -102,6 +102,7 @@
 #endif
 #if WITH_LK2ND_DEVICE
 #include <lk2nd/device.h>
+#include <lk2nd/device/keys.h>
 #endif
 #if WITH_LK2ND_BOOT
 #include <lk2nd/boot.h>
@@ -5835,13 +5836,11 @@ void aboot_init(const struct app_descriptor *app)
 normal_boot:
 #ifdef ENABLE_FASTBOOT_KEY
 	/*
-	 * Boot selector: hold Volume-Up -> enter lk2nd's own USB fastboot;
+	 * Hold Volume-Up at boot to enter lk2nd fastboot (and its boot menu);
 	 * otherwise take the default extlinux path. check_reboot_mode() and the
-	 * (uninit) keypad are unreliable here -- a stale FASTBOOT_MODE restart
-	 * reason and keypad junk would otherwise force fastboot every boot -- so
-	 * read the key via the target_volume_up() hook (PM8058 GPIO 27).
+	 * QC keypad are unreliable here, so read the key via lk2nd's device keys.
 	 */
-	boot_into_fastboot = target_volume_up();
+	boot_into_fastboot = lk2nd_keys_pressed(KEY_VOLUMEUP);
 	boot_into_recovery = 0;
 #endif
 	if (!boot_into_fastboot)

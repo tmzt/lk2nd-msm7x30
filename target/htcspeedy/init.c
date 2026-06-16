@@ -530,6 +530,27 @@ void reboot_device(unsigned reboot_reason)
 	reboot(reboot_reason);
 }
 
+/*
+ * lk2nd's on-screen boot menu (lk2nd/device/menu) references two symbols that
+ * normally come from platform/msm_shared/{scm,reboot}.o, neither of which is
+ * built for this msm7x30 target. Provide them here:
+ *
+ *  - is_scm_armv8_support(): the Scorpion CPU is ARMv7, so the SCM interface is
+ *    the legacy 32-bit one -- never armv8.
+ *  - shutdown_device(): power off through the modem via power_off() (proc_comm
+ *    PCOM_POWER_DOWN), the same RPC layer reboot() uses. reboot.c's version
+ *    drives MPM2/PS_HOLD registers that do not exist on msm7x30.
+ */
+bool is_scm_armv8_support(void)
+{
+	return false;
+}
+
+void shutdown_device(void)
+{
+	power_off();
+}
+
 unsigned check_reboot_mode(void)
 {
 	unsigned mode[2] = { 0, 0 };

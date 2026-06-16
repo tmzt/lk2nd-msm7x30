@@ -59,6 +59,7 @@ uint32_t check_alarm_boot(void);
 void platform_uninit_timer(void);
 void reboot_device(unsigned);
 void reboot(unsigned reboot_reason);
+void power_off(void);
 void set_tamper_flag(int tamper);
 int set_download_mode(enum reboot_reason mode);
 uint32_t platform_get_smem_base_addr(void);

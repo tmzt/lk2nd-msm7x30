@@ -50,32 +50,6 @@ bool lk2nd_gpio_tlmm_get(uint32_t num)
 }
 
 /*
- * PMIC (PM8058, via SSBI) GPIO is not wired up yet. The gpio dispatcher
- * (gpio.c) references these unconditionally for GPIOL_DEVICE_PMIC pins, so
- * provide stubs that report "not supported" until a PM8058 backend exists.
- * The Speedy's boot keys are on SoC GPIOs, which the TLMM backend above
- * handles.
+ * The PMIC (PM8058, via SSBI) GPIO supplier -- used for the &pmic pins in the
+ * device DTS, e.g. the volume rocker the boot menu reads -- lives in pm8058.c.
  */
-int lk2nd_gpio_pmic_config(uint32_t num, int flags)
-{
-	return -1;
-}
-
-int lk2nd_gpio_pmic_set_dir(uint32_t num, bool oe, bool on)
-{
-	return -1;
-}
-
-void lk2nd_gpio_pmic_set(uint32_t num, bool on)
-{
-}
-
-bool lk2nd_gpio_pmic_get(uint32_t num)
-{
-	return false;
-}
-
-bool lk2nd_gpio_pmic_pon_get(uint32_t num)
-{
-	return false;
-}
