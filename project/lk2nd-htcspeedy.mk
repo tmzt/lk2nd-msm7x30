@@ -63,4 +63,9 @@ LK2ND_BUNDLE_DTB := htc-speedy.dtb
 # ENABLE_FBCON_DISPLAY_MSG (the menu rules.mk enforces this).
 MODULES += lk2nd/device/menu
 
+# Boot-menu "Choose Kernel" selector: when an extlinux.conf exposes more than
+# one label, the menu offers a kernel picker (display_kernel_menu) built on the
+# extlinux probe/list/run API. Needs the menu (above) and lk2nd/boot (EMMC_BOOT).
+DEFINES += LK2ND_EXTLINUX_SELECTOR=1
+
 include lk2nd/project/lk2nd.mk

@@ -12,6 +12,7 @@
 #include <string.h>
 #include <sys/types.h>
 
+#include <lk2nd/boot.h>
 #include <lk2nd/device/keys.h>
 #include <lk2nd/util/minmax.h>
 #include <lk2nd/version.h>
@@ -283,6 +284,86 @@ void display_fastboot_menu(void)
 		}
 	}
 }
+
+#if LK2ND_EXTLINUX_SELECTOR
+/**
+ * display_kernel_menu() - Let the user pick an extlinux label to boot.
+ * @conf: a probed config (from lk2nd_extlinux_scan()); not freed here.
+ *
+ * Lists the labels of @conf plus a "Back" entry. Selecting a label boots it
+ * (and does not return on success); selecting "Back" returns to the caller.
+ */
+void display_kernel_menu(struct extlinux_conf *conf);
+void display_kernel_menu(struct extlinux_conf *conf)
+{
+	struct fbcon_config *fb = fbcon_display();
+	const char *names[16];
+	int count, nopts, y, y_menu, old_scale, incr;
+	unsigned int sel = 0, i;
+
+	if (!fb || !conf)
+		return;
+
+	count = lk2nd_extlinux_list(conf, names, ARRAY_SIZE(names));
+	nopts = count + 1;	/* labels + "Back" */
+
+	scale_factor = max(1U, min(fb->width, fb->height) / (FONT_WIDTH * MIN_LINE));
+	old_scale = scale_factor;
+	incr = FONT_HEIGHT * scale_factor;
+
+	y = incr * 2;
+	fbcon_clear();
+
+	/* Title */
+	scale_factor += 1;
+	incr = FONT_HEIGHT * scale_factor;
+	fbcon_puts_ln(WHITE, y, incr, true, "Choose kernel");
+
+	scale_factor = old_scale;
+	incr = FONT_HEIGHT * scale_factor;
+	if (lk2nd_dev.model)
+		fbcon_puts_ln(SILVER, y, incr, true, lk2nd_dev.model);
+	y += incr;
+
+	y_menu = y;
+
+	while (true) {
+		y = y_menu;
+		fbcon_clear_msg(y / FONT_HEIGHT, y / FONT_HEIGHT + nopts * scale_factor);
+		for (i = 0; i < (unsigned)nopts; ++i) {
+			bool back = (i == (unsigned)count);
+
+			fbcon_printf_ln(
+				i == sel ? (back ? ORANGE : WHITE) : SILVER,
+				y, incr, true, "%c %s %c",
+				i == sel ? '>' : ' ',
+				back ? "Back" : names[i],
+				i == sel ? '<' : ' ');
+		}
+
+		fbcon_flush();
+
+		switch (wait_key()) {
+		case KEY_POWER:
+			if (sel < (unsigned)count) {
+				y = y_menu + incr * sel;
+				fbcon_printf_ln(WHITE, y, incr, true, ">> %s <<", names[sel]);
+				/* Boots on success; returns here only on failure. */
+				lk2nd_extlinux_run(conf, sel);
+			} else {
+				return;		/* Back */
+			}
+			break;
+		case KEY_VOLUMEUP:
+			sel = (sel == 0) ? (unsigned)nopts - 1 : sel - 1;
+			break;
+		case KEY_VOLUMEDOWN:
+			sel = (sel + 1 >= (unsigned)nopts) ? 0 : sel + 1;
+			break;
+		}
+	}
+}
+#endif /* LK2ND_EXTLINUX_SELECTOR */
 
 void display_default_image_on_screen(void);
 void display_default_image_on_screen(void)

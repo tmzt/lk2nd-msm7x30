@@ -18,16 +18,17 @@
 #endif
 
 /**
- * lk2nd_scan_devices() - Scan filesystems and try to boot
+ * lk2nd_scan_fs() - Mount each candidate filesystem and run @fn on it.
+ * @fn:  called with the mountpoint of each successfully mounted fs; return
+ *       true to stop scanning (or boot and never return).
+ * @ctx: passed through to @fn.
  */
-static void lk2nd_scan_devices(void)
+static void lk2nd_scan_fs(bool (*fn)(const char *root, void *ctx), void *ctx)
 {
 	struct bdev_struct *bdevs = bio_get_bdevs();
 	char mountpoint[16];
 	bdev_t *bdev;
 	int ret;
-
-	dprintf(INFO, "boot: Trying to boot from the file system...\n");
 
 	list_for_every_entry(&bdevs->list, bdev, bdev_t, node) {
 
@@ -63,17 +64,55 @@ static void lk2nd_scan_devices(void)
 		if (ret < 0)
 			continue;
 
-		/* bring-up: print the tree at INFO (lk2nd_print_file_tree already uses
-		 * INFO) so we see each mounted partition's contents without global SPEW,
-		 * which floods the log with per-command MMC traffic. */
-		lk2nd_print_file_tree(mountpoint, " ");
-
-		lk2nd_extlinux_autorun(mountpoint);
-		dprintf(INFO, "boot: %s mounted but no bootable /extlinux/extlinux.conf\n",
-			bdev->name);
+		if (fn(mountpoint, ctx))
+			return;
 	}
+}
 
+static bool scan_autorun(const char *root, void *ctx)
+{
+	/* bring-up: print the tree at INFO (lk2nd_print_file_tree already uses
+	 * INFO) so we see each mounted partition's contents without global SPEW,
+	 * which floods the log with per-command MMC traffic. */
+	lk2nd_print_file_tree((char *)root, " ");
+
+	lk2nd_extlinux_autorun(root);
+	dprintf(INFO, "boot: %s mounted but no bootable /extlinux/extlinux.conf\n", root);
+	return false;	/* keep scanning the remaining filesystems */
+}
+
+/**
+ * lk2nd_scan_devices() - Scan filesystems and try to boot
+ */
+static void lk2nd_scan_devices(void)
+{
+	dprintf(INFO, "boot: Trying to boot from the file system...\n");
+	lk2nd_scan_fs(scan_autorun, NULL);
 	dprintf(INFO, "boot: Bootable file system not found. Reverting to android boot.\n");
+}
+
+static bool scan_probe(const char *root, void *ctx)
+{
+	struct extlinux_conf **out = ctx;
+
+	*out = lk2nd_extlinux_probe(root);
+	return *out != NULL;	/* stop at the first config found */
+}
+
+/**
+ * lk2nd_extlinux_scan() - Find and probe the first extlinux.conf.
+ *
+ * Used by the boot menu, which runs on the fastboot path and so does not go
+ * through lk2nd_boot(). Returns a probed conf (free with
+ * lk2nd_extlinux_free()) or NULL if no config was found.
+ */
+struct extlinux_conf *lk2nd_extlinux_scan(void)
+{
+	struct extlinux_conf *conf = NULL;
+
+	lk2nd_bdev_init();	/* idempotent; the menu path skips lk2nd_boot() */
+	lk2nd_scan_fs(scan_probe, &conf);
+	return conf;
 }
 
 /**

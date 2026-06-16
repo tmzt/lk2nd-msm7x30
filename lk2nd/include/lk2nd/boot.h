@@ -23,4 +23,11 @@ void lk2nd_extlinux_run(struct extlinux_conf *conf, int idx);
 void lk2nd_extlinux_free(struct extlinux_conf *conf);
 void lk2nd_extlinux_autorun(const char *root);
 
+/*
+ * Find and probe the first extlinux.conf across all bootable filesystems.
+ * For the boot menu, which runs on the fastboot path (no lk2nd_boot()).
+ * Returns a probed conf (free with lk2nd_extlinux_free()) or NULL.
+ */
+struct extlinux_conf *lk2nd_extlinux_scan(void);
+
 #endif /* LK2ND_BOOT_H */
